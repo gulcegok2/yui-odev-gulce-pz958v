@@ -12,6 +12,15 @@ Ayrıntılı akış `docs/architecture.md` dosyasındadır. Bu dosya, kodun şu 
 - Retry yalnızca `TRANSIENT_DATABASE` ve `TRANSIENT_IO` sonrası açıktır. Otomatik ve manuel geçiş deneme sayısını artırmaz. Eşzamanlı geçiş tek koşullu `UPDATE` ile yapılır.
 - Bu makinede SDK 8.0.403 olduğu için hedef `net8.0` dur. Tasarım hedefi .NET 10 LTS idi.
 
+## CSV sözleşmesi
+
+- CSV UTF-8 (BOM destekli), virgülle ayrılmış ve başlık satırlı olmalıdır.
+- Zorunlu başlıklar: `Customer ID`, `First Name`, `Last Name`, `National ID`, `Email`, `Phone`, `Birth Date`, `Created Date`. Başlık karşılaştırması büyük/küçük harf ve boşluk/noktalama farklarını yok sayar.
+- `Birth Date` biçimi `yyyy-MM-dd`; `Created Date` biçimi saat dilimi içeren ISO-8601 (`yyyy-MM-ddTHH:mm:ssZ` veya offsetli eşdeğeri) olmalıdır.
+- CSV parser satırları `IAsyncEnumerable` ile verir; dosyanın tamamını belleğe almaz. Her kayıtta mantıksal kayıt numarası, fiziksel satır numarası ve ham kayıt metni taşınır.
+- T.C. kimlik numarası 11 haneli olmalı, sıfırla başlamamalı ve 10./11. hane kontrol algoritmasını sağlamalıdır.
+- Dosya içi ve veritabanı kaynaklı Customer ID/National ID çakışmaları mevcut duplicate planlayıcısında ele alınır. Email alanı şu an UNIQUE değildir ve duplicate planına dahil değildir. Email’in zorunlu benzersizlik kuralı olup olmadığı netleştirilip staging/veritabanı aşamasında uygulanmalıdır.
+
 ## Kodda olan
 
 - Domain kuralları, doğrulama, yükleme, sorgular, retry/cancel kapısı.
@@ -20,7 +29,7 @@ Ayrıntılı akış `docs/architecture.md` dosyasındadır. Bu dosya, kodun şu 
 
 ## Kodda olmayan
 
-- CSV streaming ve worker döngüsü.
+- CSV parser/streaming altyapısı eklendi; parser henüz worker akışına bağlanmadı. Worker döngüsü hâlâ eksik.
 - `FOR UPDATE SKIP LOCKED` ile job alma.
 - Lease yenileme ve fencing ile batch commit.
 - Hata satırlarının batch transaction’ına yazılması.

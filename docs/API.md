@@ -25,3 +25,7 @@ Rapor uçları aynı özeti döner: status adetleri, toplam başarı ve hata. Sa
 ## Bağlantı
 
 `ConnectionStrings:Postgres` boşsa uygulama açılmaz. Parola dosyaya yazılmaz. Ortam değişkeni `ConnectionStrings__Postgres` kullanılır.
+
+## CSV dosya sözleşmesi
+
+CSV dosyası UTF-8 (BOM olabilir), virgülle ayrılmış ve başlık satırlı olmalıdır. Zorunlu başlıklar `Customer ID`, `First Name`, `Last Name`, `National ID`, `Email`, `Phone`, `Birth Date`, `Created Date` alanlarıdır. Başlıklar büyük/küçük harf ve boşluk/noktalama farkları normalize edilerek eşleştirilir. `Birth Date` için `yyyy-MM-dd`, `Created Date` için saat dilimi içeren ISO-8601 timestamp kullanılır. CSV okuyucu kayıtları `IAsyncEnumerable` ile üretir; tüm dosyayı belleğe yüklemez.

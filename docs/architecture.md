@@ -180,10 +180,10 @@ stateDiagram-v2
 1. İstek gövdesi diske akıtılır. Tüm dosya `byte[]` yapılmaz.
 2. Dosya kalıcı adına geçtikten sonra job `Pending` yazılır. Ayrıntı 12. bölümde.
 3. Worker dosyayı UTF-8 açar. BOM kabul edilir.
-4. Başlık tam olarak `CustomerId`, `FirstName`, `LastName`, `NationalId`, `Email`, `Phone`, `BirthDate`, `CreatedDate` olmalıdır. Aksi halde `INVALID_HEADER`, kalıcı Failed, satır işlenmez.
+4. Başlıklar `Customer ID`, `First Name`, `Last Name`, `National ID`, `Email`, `Phone`, `Birth Date`, `Created Date` alanlarını karşılamalıdır. Büyük/küçük harf ve boşluk/noktalama farkları normalize edilir; eksik veya normalize edilmiş mükerrer başlık reddedilir.
 5. Kayıtlar lazy okunur. Tüm dosya listeye alınmaz.
 6. Alanlar trim edilir. `NationalId` ve `Phone` sayıya çevrilmez.
-7. Tarihler ISO-8601 ve `yyyy-MM-dd` olarak okunur. `BirthDate` takvim günüdür. `CreatedDate` UTC `timestamptz` olur.
+7. `Birth Date` kesin `yyyy-MM-dd`; `Created Date` saat dilimi içeren ISO-8601 timestamp olmalıdır. `BirthDate` takvim günüdür. `CreatedDate` `timestamptz` olarak saklanır.
 
 Sıra: ayrıştırma, FluentValidation, duplicate. Geçersiz satır duplicate adayına girmez.
 
@@ -191,7 +191,7 @@ Satır hata kodları: `MALFORMED_ROW`, `VALIDATION_FAILED`, `DUPLICATE_IN_FILE`,
 
 Job hata kodları: `INVALID_HEADER`, `FILE_MISSING`, `CSV_UNRECOVERABLE`, `TRANSIENT_DATABASE`, `TRANSIENT_IO`, `CANCELLED`.
 
-Doğrulama: zorunlu alan, uzunluk, e-posta biçimi, `NationalId` için `^[0-9]{11}$`, `Phone` için trim sonrası isteğe bağlı tek `+` ve 10–15 rakam. Birden fazla alan hatası tek satırda `VALIDATION_FAILED` olur, ayrıntı `details` içindedir.
+Doğrulama: zorunlu alan, uzunluk, e-posta biçimi, T.C. kimlik numarasının 11 hane/ilk hane/checksum kuralları, `Phone` için trim sonrası isteğe bağlı tek `+` ve 10–15 rakam. Gelecek doğum tarihi ve desteklenmeyen tarih biçimleri reddedilir. Birden fazla alan hatası tek satırda `VALIDATION_FAILED` olur, ayrıntı `details` içindedir. Mantıksal kayıt numaralandırmasında başlık 1, ilk veri kaydı 2'dir; fiziksel satır numarası ayrıca taşınır.
 
 Yüzde için ikinci tam okuma yapılmaz. Yaklaşık ilerleme okunan bayt / dosya boyutudur. Kesin olan sayaçlar `processed_records`, `success_count` ve `error_count` değerleridir. `total_records` dosya bitince yazılır.
 

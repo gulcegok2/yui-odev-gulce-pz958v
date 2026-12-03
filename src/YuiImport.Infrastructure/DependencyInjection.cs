@@ -27,7 +27,7 @@ public static class DependencyInjection
         services.AddScoped<IImportErrorRepository, EfImportErrorRepository>();
         services.AddScoped<IImportReportReader, EfImportReportReader>();
         services.AddScoped<IImportFileStore, LocalImportFileStore>();
-        services.AddSingleton<ICsvRecordStream, NotImplementedCsvRecordStream>();
+        services.AddSingleton<ICsvRecordStream, CsvRecordStream>();
         services.AddHostedService<ImportProcessingWorker>();
         return services;
     }

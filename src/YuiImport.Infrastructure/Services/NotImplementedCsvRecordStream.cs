@@ -5,7 +5,9 @@ namespace YuiImport.Infrastructure.Services;
 
 public sealed class NotImplementedCsvRecordStream : ICsvRecordStream
 {
-    public IAsyncEnumerable<CsvCustomerRow> ReadAsync(Stream csv, CancellationToken cancellationToken) =>
+    public IAsyncEnumerable<CsvCustomerRecord> ReadAsync(
+        Stream csv,
+        CancellationToken cancellationToken) =>
         throw new NotImplementedException(
-            "Streaming CSV parsing is not implemented. The worker phase will read records with CsvHelper without loading the file into memory.");
+            "CSV streaming will be implemented in the CSV parsing stage.");
 }

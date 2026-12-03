@@ -6,6 +6,7 @@ using YuiImport.Domain.Entities;
 using YuiImport.Domain.Imports;
 using YuiImport.Infrastructure.Persistence;
 using YuiImport.Infrastructure.Services;
+using Xunit.Abstractions;
 
 namespace YuiImport.IntegrationTests;
 
@@ -38,15 +39,20 @@ public sealed class PostgresCollection : ICollectionFixture<PostgresFixture>
 public sealed class DuplicateRacePostgresTests
 {
     private readonly PostgresFixture _postgres;
+    private readonly ITestOutputHelper _output;
 
-    public DuplicateRacePostgresTests(PostgresFixture postgres)
+    public DuplicateRacePostgresTests(
+        PostgresFixture postgres,
+        ITestOutputHelper output)
     {
         _postgres = postgres;
+        _output = output;
     }
 
     [Fact]
     public async Task StaleNationalIdConflictDoesNotDropTheSiblingCustomerId()
     {
+        await ClearCustomersAsync(Options());
         var job1 = Guid.NewGuid();
         var job2 = Guid.NewGuid();
         var options = Options();
@@ -79,11 +85,19 @@ public sealed class DuplicateRacePostgresTests
         Assert.DoesNotContain(customers, customer => customer.NationalId == "A" && customer.CustomerId == "X");
     }
 
+    private static async Task ClearCustomersAsync(
+    DbContextOptions<ImportDbContext> options)
+{
+    await using var db = new ImportDbContext(options);
+    await db.Customers.ExecuteDeleteAsync();
+}
+
     [Fact]
     public async Task EqualTextInNationalIdAndCustomerIdCanBothBeStored()
     {
         var jobId = Guid.NewGuid();
         var options = Options();
+        await ClearCustomersAsync(options);
         await using (var db = new ImportDbContext(options))
         {
             db.ImportJobs.Add(Job(jobId, "c"));
