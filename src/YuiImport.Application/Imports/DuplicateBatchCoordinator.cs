@@ -1,0 +1,66 @@
+using YuiImport.Application.Interfaces;
+using YuiImport.Domain.Imports;
+
+namespace YuiImport.Application.Imports;
+
+public sealed record BatchDuplicateResult(
+    IReadOnlyList<ImportCandidate> ConfirmedWinners,
+    IReadOnlyList<PlannedRow> Rejected);
+
+public static class DuplicateBatchCoordinator
+{
+    public static async Task<BatchDuplicateResult> ExecuteAsync(
+        Guid currentJobId,
+        IReadOnlyList<ImportCandidate> rows,
+        IDuplicateBatchStore store,
+        DateTimeOffset importedAt,
+        CancellationToken cancellationToken)
+    {
+        var pending = rows.OrderBy(row => row.RecordNumber).ToList();
+        var confirmed = new List<ImportCandidate>();
+        var rejected = new List<PlannedRow>();
+        var stalled = false;
+        var guard = 0;
+
+        while (pending.Count > 0)
+        {
+            if (++guard > rows.Count + 2)
+                throw new InvalidOperationException("Duplicate reconciliation did not converge.");
+
+            var occupancy = await store.ReadOccupiedAsync(
+                pending.Select(row => row.NationalId).Distinct(StringComparer.Ordinal).ToArray(),
+                pending.Select(row => row.CustomerId).Distinct(StringComparer.Ordinal).ToArray(),
+                cancellationToken);
+            var plan = DuplicateBatchPlanner.Plan(pending, occupancy.NationalIds, occupancy.CustomerIds, currentJobId);
+            var winners = plan.Where(row => row.IsWinner).Select(row => row.Candidate).ToList();
+            if (winners.Count == 0)
+            {
+                rejected.AddRange(plan);
+                break;
+            }
+
+            var inserted = await store.InsertWinnersAsync(currentJobId, winners, importedAt, cancellationToken);
+            var insertedSet = inserted as ISet<int> ?? inserted.ToHashSet();
+            if (insertedSet.Count == 0)
+            {
+                if (stalled)
+                {
+                    var blocked = winners.Select(row => row.RecordNumber).ToHashSet();
+                    rejected.AddRange(winners.Select(PlannedRow.UnresolvedDatabaseConflict));
+                    pending.RemoveAll(row => blocked.Contains(row.RecordNumber));
+                    stalled = false;
+                    continue;
+                }
+
+                stalled = true;
+                continue;
+            }
+
+            stalled = false;
+            confirmed.AddRange(winners.Where(row => insertedSet.Contains(row.RecordNumber)));
+            pending.RemoveAll(row => insertedSet.Contains(row.RecordNumber));
+        }
+
+        return new BatchDuplicateResult(confirmed, rejected);
+    }
+}

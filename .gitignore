@@ -1,0 +1,12 @@
+bin/
+obj/
+.vs/
+.vscode/
+*.user
+*.suo
+.idea/
+.env
+data/
+*.partial
+TestResults/
+.tools/

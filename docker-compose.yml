@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: yui
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: yui_import
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yui -d yui_import"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=yui_import;Username=yui;Password=${POSTGRES_PASSWORD}
+      Import__StoragePath: /app/data/imports
+      Import__WorkerEnabled: "false"
+    ports:
+      - "8080:8080"
+    volumes:
+      - import-data:/app/data
+
+volumes:
+  postgres-data:
+  import-data:
