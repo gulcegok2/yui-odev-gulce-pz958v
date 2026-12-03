@@ -79,3 +79,9 @@ public sealed record CsvCustomerRow
     public string? BirthDate { get; init; }
     public string? CreatedDate { get; init; }
 }
+
+public sealed record CsvCustomerRecord(
+    int RecordNumber,
+    int PhysicalLineNumber,
+    string RawRecord,
+    CsvCustomerRow Data);

@@ -23,6 +23,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\YuiImport.Domain\YuiImport.Domain.csproj" />
     <ProjectReference Include="..\..\src\YuiImport.Application\YuiImport.Application.csproj" />
+    <ProjectReference Include="..\..\src\YuiImport.Infrastructure\YuiImport.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>
