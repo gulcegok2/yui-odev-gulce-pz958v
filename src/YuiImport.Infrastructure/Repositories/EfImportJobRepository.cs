@@ -222,6 +222,65 @@ public sealed class EfImportJobRepository : IImportJobRepository
         return affected == 1;
     }
 
+    public async Task<IReadOnlyList<Guid>> GetFileRetentionCandidatesAsync(
+        DateTimeOffset completedBefore,
+        int take,
+        CancellationToken cancellationToken)
+    {
+        take = Math.Max(1, take);
+
+        return await _db.ImportJobs
+            .AsNoTracking()
+            .Where(job =>
+                job.FileDeletedAt == null &&
+                job.CompletedAt != null &&
+                job.CompletedAt <= completedBefore &&
+                (job.Status == ImportJobStatus.Completed ||
+                 job.Status == ImportJobStatus.PartiallyCompleted ||
+                 (job.Status == ImportJobStatus.Failed && !job.Retryable)))
+            .OrderBy(job => job.CompletedAt)
+            .ThenBy(job => job.Id)
+            .Select(job => job.Id)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyCollection<Guid>> FindExistingJobIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken)
+    {
+        if (ids.Count == 0)
+            return Array.Empty<Guid>();
+
+        return await _db.ImportJobs
+            .AsNoTracking()
+            .Where(job => ids.Contains(job.Id))
+            .Select(job => job.Id)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<bool> MarkFileDeletedAsync(
+        Guid id,
+        DateTimeOffset completedBefore,
+        DateTimeOffset deletedAt,
+        CancellationToken cancellationToken)
+    {
+        var updated = await _db.ImportJobs
+            .Where(job =>
+                job.Id == id &&
+                job.FileDeletedAt == null &&
+                job.CompletedAt != null &&
+                job.CompletedAt <= completedBefore &&
+                (job.Status == ImportJobStatus.Completed ||
+                 job.Status == ImportJobStatus.PartiallyCompleted ||
+                 (job.Status == ImportJobStatus.Failed && !job.Retryable)))
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(job => job.FileDeletedAt, deletedAt),
+                cancellationToken);
+
+        return updated == 1;
+    }
+
     public Task SaveChangesAsync(CancellationToken cancellationToken) =>
         _db.SaveChangesAsync(cancellationToken);
 

@@ -29,5 +29,17 @@ public interface IImportJobRepository
         CancellationToken cancellationToken,
         bool retryable = false,
         DateTimeOffset? nextRetryAt = null);
+    Task<IReadOnlyList<Guid>> GetFileRetentionCandidatesAsync(
+        DateTimeOffset completedBefore,
+        int take,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyCollection<Guid>> FindExistingJobIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken);
+    Task<bool> MarkFileDeletedAsync(
+        Guid id,
+        DateTimeOffset completedBefore,
+        DateTimeOffset deletedAt,
+        CancellationToken cancellationToken);
     Task SaveChangesAsync(CancellationToken cancellationToken);
 }

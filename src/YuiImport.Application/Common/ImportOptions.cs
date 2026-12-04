@@ -15,6 +15,8 @@ public sealed class ImportOptions
     public int FileRetentionDays { get; set; } = 7;
     public int PartialFileMaxAgeHours { get; set; } = 24;
     public int OrphanFinalFileMaxAgeHours { get; set; } = 1;
+    public int FileCleanupIntervalMinutes { get; set; } = 60;
+    public int FileCleanupBatchSize { get; set; } = 500;
     public string StoragePath { get; set; } = "data/imports";
     public bool WorkerEnabled { get; set; }
 }

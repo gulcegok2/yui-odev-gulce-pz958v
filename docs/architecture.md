@@ -616,6 +616,8 @@ Sentetik dosya da stream edilerek üretilir.
 - `Import:FileRetentionDays` = 7
 - `Import:PartialFileMaxAgeHours` = 24
 - `Import:OrphanFinalFileMaxAgeHours` = 1
+- `Import:FileCleanupIntervalMinutes` = 60
+- `Import:FileCleanupBatchSize` = 500
 - `Import:StoragePath` = `data/imports`
 
 ## 24. Açık kalan kararlar
@@ -634,8 +636,34 @@ Uygulama bunları varsayılan kabul ederek ilerleyebilir. Ürün kararı olarak 
 Aşağıdaki noktalar bu turda varsayımla kapatılmadı.
 
 1. Yeniden okuma, unique çakışmanın sahibi olan satırı göremezse kayıt `DUPLICATE_IN_DATABASE` yazılır ve `conflictingJobId` boş kalır. Bunun gerçek bir duplicate mı yoksa görünürlük boşluğu mu olduğu bu belgede ayırt edilmez.
-2. İki job aynı anda `B/X` yazarsa unique index birini düşürür. Düşen taraf veritabanı duplicate’idir. Bu doğrudur. Ancak hata satırı ile sayaç güncellemesi ileride ayrı transaction’lara bölünürse aynı batch ikinci kez çalışınca çift hata satırı oluşabilir. Şu anki kural ikisinin tek transaction olmasıdır. Worker henüz bu transaction’ı çalıştırmıyor.
+2. İki job aynı anda `B/X` yazarsa unique index birini düşürür. Düşen taraf veritabanı duplicate’idir. Bu doğrudur. Ancak hata satırı ile sayaç güncellemesi ileride ayrı transaction’lara bölünürse aynı batch ikinci kez çalışınca çift hata satırı oluşabilir. Şu anki kural ikisinin tek transaction olmasıdır.
 3. Batch müşteri insert’i, hata insert’i, sayaçlar ve `last_processed_record` aynı transaction’da ilerler. Bu sayede commit edilen batch yeniden oynatılmaz; commit edilmeyen batch resume sırasında tekrar işlenebilir.
 4. SHA-256 ham bayt özetidir. Satır sonu dönüşümü veya yeniden kaydetme özeti değiştirir. Aynı mantıksal CSV, farklı bayt dizisiyle aynı anahtara gelirse 409 olur.
 5. `FOR UPDATE SKIP LOCKED` ile alma SQL’i worker tarafından kullanılır. Lease yenileme ve eski fencing token ile yazma engeli PostgreSQL integration testleriyle doğrulanır.
 6. Binary COPY tasarımda duruyor. Test edilen yazma yolu, çakışmayı gözleyebilen insert’tir. COPY’nin unique ihlalinde tüm komutu düşürmesi nedeniyle kazanan yazma, çakışma dönüşü veren insert ile yapılır. COPY’ye geçiş ayrı ölçüm ister.
+
+
+## 26. Dosya saklama ve temizlik
+
+Dosyalar yerel `StoragePath` altında tutulur. Temizlik servisi `WorkerEnabled` açıkken
+ayrı bir hosted worker tarafından, varsayılan olarak saatte bir çalıştırılır. Veritabanı
+adayları ve orphan kontrolleri `FileCleanupBatchSize` büyüklüğünde gruplar halinde
+sorgulanır; dosya sistemi taraması tüm dosya listesini belleğe almaz.
+
+- `Completed`, `PartiallyCompleted` ve retry edilemeyen `Failed` job dosyaları,
+  `CompletedAt` değerleri `FileRetentionDays` eşiğinden eskiyse silinir.
+- Retry edilebilir `Failed` job dosyaları korunur; otomatik veya manuel retry için
+  kaynak CSV gereklidir.
+- `PartialFileMaxAgeHours` değerinden eski `.csv.partial` dosyaları silinir.
+- `OrphanFinalFileMaxAgeHours` değerinden eski `.csv` dosyaları yalnızca veritabanında
+  karşılık gelen job bulunmadığında silinir.
+- Retention sorgusu `FileCleanupBatchSize` kadar job işler; orphan dosyalar aynı boyutta
+  gruplarla veritabanına sorulur. Sonraki taramalar kalan retention adaylarını işlemeye devam eder.
+- Terminal job dosyası silindikten sonra `import_jobs.file_deleted_at` işaretlenir.
+  Silme işlemi idempotenttir: eksik dosyanın silinmesi başarılı no-op kabul edilir.
+- Dosya silme hataları loglanır; ilgili job işaretlenmez ve sonraki taramada yeniden denenir.
+
+Bu yaklaşım, job kaydını dosya sistemindeki dosyadan daha uzun süre saklar. Böylece durum,
+hata raporları ve geçmiş import bilgileri dosya silindikten sonra da API üzerinden
+erişilebilir kalır. Yerel disk depolama çoklu API replikalarında paylaşılan bir volume
+gerektirir; farklı makinelerdeki yerel diskler ortak dosya deposu yerine geçmez.

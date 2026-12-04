@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using YuiImport.Application.Common;
@@ -30,7 +30,9 @@ public static class DependencyInjection
         services.AddScoped<IImportFileStore, LocalImportFileStore>();
         services.AddSingleton<ICsvRecordStream, CsvRecordStream>();
         services.AddScoped<ImportJobProcessor>();
+        services.AddScoped<ImportFileCleanupService>();
         services.AddHostedService<ImportProcessingWorker>();
+        services.AddHostedService<ImportFileCleanupWorker>();
         return services;
     }
 }

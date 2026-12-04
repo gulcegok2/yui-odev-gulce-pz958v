@@ -8,6 +8,8 @@ namespace YuiImport.Infrastructure.Storage;
 
 public sealed class LocalImportFileStore : IImportFileStore
 {
+    private const string FinalSuffix = ".csv";
+    private const string PartialSuffix = ".csv.partial";
     private readonly string _root;
 
     public LocalImportFileStore(IOptions<ImportOptions> options)
@@ -18,8 +20,8 @@ public sealed class LocalImportFileStore : IImportFileStore
     public async Task<string> SaveAsync(Guid jobId, Stream content, long maxBytes, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_root);
-        var partial = Path.Combine(_root, $"{jobId:N}.csv.partial");
-        var finalPath = Path.Combine(_root, $"{jobId:N}.csv");
+        var partial = PartialPath(jobId);
+        var finalPath = FinalPath(jobId);
         try
         {
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -53,9 +55,56 @@ public sealed class LocalImportFileStore : IImportFileStore
 
     public void Delete(Guid jobId)
     {
-        DeleteIfExists(Path.Combine(_root, $"{jobId:N}.csv"));
-        DeleteIfExists(Path.Combine(_root, $"{jobId:N}.csv.partial"));
+        DeleteFinal(jobId);
+        DeletePartial(jobId);
     }
+
+    public void DeleteFinal(Guid jobId) => DeleteIfExists(FinalPath(jobId));
+
+    public void DeletePartial(Guid jobId) => DeleteIfExists(PartialPath(jobId));
+
+    public IEnumerable<Guid> FindStalePartialFileIds(DateTimeOffset modifiedBefore) =>
+        FindFileIds(PartialSuffix, modifiedBefore);
+
+    public IEnumerable<Guid> FindOldFinalFileIds(DateTimeOffset modifiedBefore) =>
+        FindFileIds(FinalSuffix, modifiedBefore);
+
+    private IEnumerable<Guid> FindFileIds(string suffix, DateTimeOffset modifiedBefore)
+    {
+        if (!Directory.Exists(_root))
+            yield break;
+
+        foreach (var path in Directory.EnumerateFiles(_root, "*" + suffix, SearchOption.TopDirectoryOnly))
+        {
+            var fileName = Path.GetFileName(path);
+            if (!fileName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var idText = fileName[..^suffix.Length];
+            if (!Guid.TryParseExact(idText, "N", out var id))
+                continue;
+
+            DateTime lastWriteUtc;
+            try
+            {
+                lastWriteUtc = File.GetLastWriteTimeUtc(path);
+            }
+            catch (Exception exception) when (
+                exception is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            if (lastWriteUtc >= modifiedBefore.UtcDateTime)
+                continue;
+
+            yield return id;
+        }
+    }
+
+    private string FinalPath(Guid jobId) => Path.Combine(_root, $"{jobId:N}{FinalSuffix}");
+
+    private string PartialPath(Guid jobId) => Path.Combine(_root, $"{jobId:N}{PartialSuffix}");
 
     private static void DeleteIfExists(string path)
     {
