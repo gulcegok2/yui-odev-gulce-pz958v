@@ -40,9 +40,23 @@ public sealed class ImportQueryService
     public async Task<(IReadOnlyList<ImportErrorDto> Items, int Total)> ErrorsAsync(
         Guid id,
         PageRequest page,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? errorCode = null,
+        string? fieldName = null)
     {
-        var result = await _errors.ListAsync(id, page.Skip, page.NormalizedPageSize, cancellationToken);
+        var result = await _errors.ListAsync(
+            id, page.Skip, page.NormalizedPageSize, cancellationToken, errorCode, fieldName);
         return (result.Items.Select(ImportJobMapper.ToDto).ToArray(), result.Total);
     }
+
+    public IAsyncEnumerable<YuiImport.Domain.Entities.ImportError> StreamErrorsAsync(
+        Guid id,
+        CancellationToken cancellationToken,
+        string? errorCode = null,
+        string? fieldName = null) =>
+        _errors.StreamAsync(
+            id,
+            cancellationToken,
+            errorCode,
+            fieldName);
 }

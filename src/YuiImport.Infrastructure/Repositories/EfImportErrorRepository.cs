@@ -18,11 +18,48 @@ public sealed class EfImportErrorRepository : IImportErrorRepository
         Guid importJobId,
         int skip,
         int take,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? errorCode = null,
+        string? fieldName = null)
     {
-        var query = _db.ImportErrors.AsNoTracking().Where(error => error.ImportJobId == importJobId);
+        var query = BuildQuery(importJobId, errorCode, fieldName);
         var total = await query.CountAsync(cancellationToken);
-        var items = await query.OrderBy(error => error.RecordNumber).Skip(skip).Take(take).ToListAsync(cancellationToken);
+        var items = await query
+            .OrderBy(error => error.RecordNumber)
+            .ThenBy(error => error.Id)
+            .Skip(skip)
+            .Take(take)
+            .ToListAsync(cancellationToken);
         return (items, total);
+    }
+
+    public async IAsyncEnumerable<ImportError> StreamAsync(
+        Guid importJobId,
+        [System.Runtime.CompilerServices.EnumeratorCancellation]
+        CancellationToken cancellationToken,
+        string? errorCode = null,
+        string? fieldName = null)
+    {
+        var query = BuildQuery(importJobId, errorCode, fieldName)
+            .OrderBy(error => error.RecordNumber)
+            .ThenBy(error => error.Id)
+            .AsAsyncEnumerable();
+
+        await foreach (var error in query.WithCancellation(cancellationToken))
+            yield return error;
+    }
+
+    private IQueryable<ImportError> BuildQuery(Guid importJobId, string? errorCode, string? fieldName)
+    {
+        var query = _db.ImportErrors.AsNoTracking()
+            .Where(error => error.ImportJobId == importJobId);
+
+        if (!string.IsNullOrWhiteSpace(errorCode))
+            query = query.Where(error => error.ErrorCode == errorCode.Trim());
+
+        if (!string.IsNullOrWhiteSpace(fieldName))
+            query = query.Where(error => error.FieldName == fieldName.Trim());
+
+        return query;
     }
 }

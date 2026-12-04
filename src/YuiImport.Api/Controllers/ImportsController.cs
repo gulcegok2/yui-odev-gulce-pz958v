@@ -107,17 +107,74 @@ public sealed class ImportsController : ControllerBase
         Guid jobId,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50,
+        [FromQuery] string? errorCode = null,
+        [FromQuery] string? fieldName = null,
         CancellationToken cancellationToken = default)
     {
         var request = new PageRequest { Page = page, PageSize = pageSize };
-        var result = await _queries.ErrorsAsync(jobId, request, cancellationToken);
+        var result = await _queries.ErrorsAsync(jobId, request, cancellationToken, errorCode, fieldName);
         return Ok(new PageDto<ImportErrorDto>(result.Items, result.Total, request.NormalizedPage, request.NormalizedPageSize));
     }
 
     [HttpGet("{jobId:guid}/errors/export")]
-    public IActionResult ExportErrors(Guid jobId) =>
-        Problem(
-            statusCode: StatusCodes.Status501NotImplemented,
-            title: "CSV error export is not implemented.",
-            detail: "Paging is available at GET /api/imports/{jobId}/errors. Streaming export is planned with the worker phase.");
+    public async Task<IActionResult> ExportErrors(
+        Guid jobId,
+        [FromQuery] string? errorCode = null,
+        [FromQuery] string? fieldName = null,
+        CancellationToken cancellationToken = default)
+    {
+        var job = await _queries.FindAsync(jobId, cancellationToken);
+
+        if (job is null)
+            return NotFound();
+
+        Response.StatusCode = StatusCodes.Status200OK;
+        Response.ContentType = "text/csv; charset=utf-8";
+        Response.Headers.ContentDisposition =
+            $"attachment; filename=\"import-errors-{jobId:N}.csv\"";
+
+        await using var writer = new StreamWriter(
+            Response.Body,
+            new System.Text.UTF8Encoding(
+                encoderShouldEmitUTF8Identifier: true),
+            bufferSize: 64 * 1024,
+            leaveOpen: true);
+
+        await writer.WriteLineAsync(
+            "RecordNumber,LineNumber,ErrorCode,FieldName,ErrorMessage,CustomerId,NationalId");
+
+        await foreach (var error in _queries.StreamErrorsAsync(
+            jobId,
+            cancellationToken,
+            errorCode,
+            fieldName))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var row = string.Join(",",
+                Csv(error.RecordNumber?.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture)),
+                Csv(error.LineNumber?.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture)),
+                Csv(error.ErrorCode),
+                Csv(error.FieldName),
+                Csv(error.ErrorMessage),
+                Csv(error.CustomerId),
+                Csv(error.NationalId));
+
+            await writer.WriteLineAsync(row);
+        }
+
+        await writer.FlushAsync(cancellationToken);
+
+        return new EmptyResult();
+    }
+
+    private static string Csv(string? value)
+    {
+        if (value is null)
+            return string.Empty;
+
+        return "\"" + value.Replace("\"", "\"\"") + "\"";
+    }
 }

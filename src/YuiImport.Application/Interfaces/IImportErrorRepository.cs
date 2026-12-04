@@ -8,5 +8,13 @@ public interface IImportErrorRepository
         Guid importJobId,
         int skip,
         int take,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? errorCode = null,
+        string? fieldName = null);
+
+    IAsyncEnumerable<ImportError> StreamAsync(
+    Guid importJobId,
+    CancellationToken cancellationToken,
+    string? errorCode = null,
+    string? fieldName = null);
 }
