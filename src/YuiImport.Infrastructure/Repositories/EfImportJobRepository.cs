@@ -70,6 +70,10 @@ public sealed class EfImportJobRepository : IImportJobRepository
             setters => setters
                 .SetProperty(job => job.Status, ImportJobStatus.Pending)
                 .SetProperty(job => job.NextRetryAt, (DateTimeOffset?)null)
+                .SetProperty(job => job.Retryable, false)
+                .SetProperty(job => job.FailureCode, (string?)null)
+                .SetProperty(job => job.FailureReason, (string?)null)
+                .SetProperty(job => job.CompletedAt, (DateTimeOffset?)null)
                 .SetProperty(job => job.LockedBy, (string?)null)
                 .SetProperty(job => job.LeaseUntil, (DateTimeOffset?)null),
             cancellationToken);
@@ -81,15 +85,37 @@ public sealed class EfImportJobRepository : IImportJobRepository
         string workerId,
         DateTimeOffset now,
         DateTimeOffset leaseUntil,
+        int maxAttempts,
         CancellationToken cancellationToken)
     {
         const string sql = """
-            WITH candidate AS (
+            WITH exhausted AS (
+                UPDATE import_jobs
+                SET status = 'Failed',
+                    failure_code = 'MAX_ATTEMPTS_EXCEEDED',
+                    failure_reason = 'The maximum number of processing attempts was reached.',
+                    retryable = false,
+                    next_retry_at = NULL,
+                    completed_at = {0},
+                    lease_until = NULL,
+                    locked_by = NULL
+                WHERE attempt_count >= {3}
+                  AND (
+                    (status = 'Processing' AND lease_until IS NOT NULL AND lease_until < {0})
+                    OR (status = 'Failed' AND retryable = true)
+                  )
+                RETURNING id
+            ),
+            candidate AS (
                 SELECT id
                 FROM import_jobs
                 WHERE (
                     status = 'Pending'
-                    OR (status = 'Processing' AND lease_until IS NOT NULL AND lease_until < {0})
+                    OR (status = 'Processing' AND lease_until IS NOT NULL
+                        AND lease_until < {0} AND attempt_count < {3})
+                    OR (status = 'Failed' AND retryable = true
+                        AND next_retry_at IS NOT NULL AND next_retry_at <= {0}
+                        AND attempt_count < {3})
                   )
                 ORDER BY created_at, id
                 LIMIT 1
@@ -101,14 +127,19 @@ public sealed class EfImportJobRepository : IImportJobRepository
                 fencing_token = job.fencing_token + 1,
                 lease_until = {2},
                 attempt_count = job.attempt_count + 1,
-                started_at = COALESCE(job.started_at, {0})
+                started_at = COALESCE(job.started_at, {0}),
+                completed_at = NULL,
+                failure_code = NULL,
+                failure_reason = NULL,
+                retryable = false,
+                next_retry_at = NULL
             FROM candidate
             WHERE job.id = candidate.id
             RETURNING job.*;
             """;
 
         var claimed = await _db.ImportJobs
-            .FromSqlRaw(sql, now, workerId, leaseUntil)
+            .FromSqlRaw(sql, now, workerId, leaseUntil, Math.Max(1, maxAttempts))
             .AsNoTracking()
             .ToListAsync(cancellationToken);
         return claimed.FirstOrDefault();
@@ -168,13 +199,22 @@ public sealed class EfImportJobRepository : IImportJobRepository
     }
 
     public async Task<bool> FailAsync(
-        Guid jobId, string workerId, long fencingToken, string failureCode, string reason,
-        DateTimeOffset completedAt, CancellationToken cancellationToken)
+        Guid jobId,
+        string workerId,
+        long fencingToken,
+        string failureCode,
+        string reason,
+        DateTimeOffset completedAt,
+        CancellationToken cancellationToken,
+        bool retryable = false,
+        DateTimeOffset? nextRetryAt = null)
     {
+        // The owner and fencing token guard every state transition. A stale worker
+        // cannot overwrite the result produced by a newer attempt.
         var affected = await _db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE import_jobs
             SET status = 'Failed', failure_code = {failureCode}, failure_reason = {reason},
-                retryable = false, next_retry_at = NULL, completed_at = {completedAt},
+                retryable = {retryable}, next_retry_at = {nextRetryAt}, completed_at = {completedAt},
                 lease_until = NULL, locked_by = NULL
             WHERE id = {jobId} AND status = 'Processing'
               AND locked_by = {workerId} AND fencing_token = {fencingToken}

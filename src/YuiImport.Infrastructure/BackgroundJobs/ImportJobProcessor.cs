@@ -137,8 +137,11 @@ public sealed class ImportJobProcessor
             if (batchErrors.Count > 0)
                 await _db.SaveChangesAsync(cancellationToken);
 
+            var effectiveLeaseSeconds = Math.Max(
+                Math.Max(1, _options.LeaseSeconds),
+                Math.Max(1, _options.HeartbeatSeconds) + 1);
             var renewed = await _jobs.RenewLeaseAsync(job.Id, workerId, job.FencingToken,
-                DateTimeOffset.UtcNow.AddSeconds(_options.LeaseSeconds), cancellationToken);
+                DateTimeOffset.UtcNow.AddSeconds(effectiveLeaseSeconds), cancellationToken);
             if (!renewed)
                 throw new InvalidOperationException("The import lease was lost; this worker no longer owns the job.");
 

@@ -170,8 +170,10 @@ stateDiagram-v2
 - **Completed:** dosya sonuna kadar okundu ve `error_count = 0`. Yalnızca başlık varsa da Completed’dır. Sayaçlar sıfırdır.
 - **PartiallyCompleted:** dosya sonuna kadar okundu ve en az bir satır hatası vardır. Hiç kayıt kabul edilmese de sonuç budur. Doğrulama ve duplicate, sistem arızası değildir.
 - **Failed:** başlık uyuşmazlığı, kayıp dosya, onarılamaz CSV, deneme hakkı biten geçici hata, veya hiç batch commit edilmeden iptal.
-- Lease’i dolmuş `Processing` iş, status değiştirilmeden yeniden alınabilir. `last_processed_record` ve sayaçlar korunur. Token bir artar.
-- `attempt_count` claim sırasında artmaz. Yalnızca job düzeyinde geçici bir sistem hatası Failed yazılınca artar.
+- Lease’i dolmuş `Processing` iş, status değiştirilmeden yeniden alınabilir. `last_processed_record` ve sayaçlar korunur. Token ve `attempt_count` claim sırasında bir artar.
+- Geçici DB/IO hataları `retryable = true` ve `next_retry_at` ile Failed olur. Worker, zamanı gelen retry işini doğrudan claim eder. Bekleme süresi `RetryCooldownSeconds` tabanlı üstel geri çekilme uygular. Deneme hakkı bittiğinde retry kapatılır. Kalıcı hatalar retry edilmez.
+- Lease süresi dolan işin `attempt_count` değeri üst sınıra ulaşmışsa yeni worker'a verilmez; `MAX_ATTEMPTS_EXCEEDED` ile kalıcı Failed yapılır.
+- Worker, `HeartbeatSeconds` aralığında ayrı bir DI scope üzerinden lease yeniler. Yenileme başarısızsa mevcut işleme iptal edilir; fencing token eski worker'ın durum yazmasını engeller.
 
 İptal listede ayrı bir status değildir. Commit edilmiş batch varsa PartiallyCompleted, yoksa Failed yazılır. `failure_code = CANCELLED`, `retryable = false`.
 
@@ -633,7 +635,7 @@ Aşağıdaki noktalar bu turda varsayımla kapatılmadı.
 
 1. Yeniden okuma, unique çakışmanın sahibi olan satırı göremezse kayıt `DUPLICATE_IN_DATABASE` yazılır ve `conflictingJobId` boş kalır. Bunun gerçek bir duplicate mı yoksa görünürlük boşluğu mu olduğu bu belgede ayırt edilmez.
 2. İki job aynı anda `B/X` yazarsa unique index birini düşürür. Düşen taraf veritabanı duplicate’idir. Bu doğrudur. Ancak hata satırı ile sayaç güncellemesi ileride ayrı transaction’lara bölünürse aynı batch ikinci kez çalışınca çift hata satırı oluşabilir. Şu anki kural ikisinin tek transaction olmasıdır. Worker henüz bu transaction’ı çalıştırmıyor.
-3. Batch, commit’ten sonra ve `last_processed_record` aynı transaction’da ilerlediği sürece yeniden oynatılmaz. Bu bağın kodu worker ile birlikte yazılacaktır. Bağ yazılmadan resume güvenli sayılmaz.
+3. Batch müşteri insert’i, hata insert’i, sayaçlar ve `last_processed_record` aynı transaction’da ilerler. Bu sayede commit edilen batch yeniden oynatılmaz; commit edilmeyen batch resume sırasında tekrar işlenebilir.
 4. SHA-256 ham bayt özetidir. Satır sonu dönüşümü veya yeniden kaydetme özeti değiştirir. Aynı mantıksal CSV, farklı bayt dizisiyle aynı anahtara gelirse 409 olur.
-5. `FOR UPDATE SKIP LOCKED` ile alma SQL’i tanımlıdır. Worker bu SQL’i henüz çalıştırmaz. Lease ve fencing’in süreç çöküşündeki davranışı integration testiyle doğrulanmamıştır.
+5. `FOR UPDATE SKIP LOCKED` ile alma SQL’i worker tarafından kullanılır. Lease yenileme ve eski fencing token ile yazma engeli PostgreSQL integration testleriyle doğrulanır.
 6. Binary COPY tasarımda duruyor. Test edilen yazma yolu, çakışmayı gözleyebilen insert’tir. COPY’nin unique ihlalinde tüm komutu düşürmesi nedeniyle kazanan yazma, çakışma dönüşü veren insert ile yapılır. COPY’ye geçiş ayrı ölçüm ister.
