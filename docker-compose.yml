@@ -23,10 +23,17 @@ services:
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=yui_import;Username=yui;Password=${POSTGRES_PASSWORD}
       Import__StoragePath: /app/data/imports
       Import__WorkerEnabled: "true"
+      Database__ApplyMigrationsOnStartup: "true"
     ports:
       - "8080:8080"
     volumes:
       - import-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
 volumes:
   postgres-data:
