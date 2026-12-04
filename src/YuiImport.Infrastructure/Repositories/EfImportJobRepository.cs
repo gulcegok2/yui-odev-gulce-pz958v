@@ -76,6 +76,112 @@ public sealed class EfImportJobRepository : IImportJobRepository
         return updated == 1;
     }
 
+
+    public async Task<ImportJob?> TryClaimNextAsync(
+        string workerId,
+        DateTimeOffset now,
+        DateTimeOffset leaseUntil,
+        CancellationToken cancellationToken)
+    {
+        const string sql = """
+            WITH candidate AS (
+                SELECT id
+                FROM import_jobs
+                WHERE (
+                    status = 'Pending'
+                    OR (status = 'Processing' AND lease_until IS NOT NULL AND lease_until < {0})
+                  )
+                ORDER BY created_at, id
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE import_jobs AS job
+            SET status = 'Processing',
+                locked_by = {1},
+                fencing_token = job.fencing_token + 1,
+                lease_until = {2},
+                attempt_count = job.attempt_count + 1,
+                started_at = COALESCE(job.started_at, {0})
+            FROM candidate
+            WHERE job.id = candidate.id
+            RETURNING job.*;
+            """;
+
+        var claimed = await _db.ImportJobs
+            .FromSqlRaw(sql, now, workerId, leaseUntil)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        return claimed.FirstOrDefault();
+    }
+
+    public async Task<bool> RenewLeaseAsync(
+        Guid jobId, string workerId, long fencingToken, DateTimeOffset leaseUntil,
+        CancellationToken cancellationToken)
+    {
+        var affected = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE import_jobs
+            SET lease_until = {leaseUntil}
+            WHERE id = {jobId} AND status = 'Processing'
+              AND locked_by = {workerId} AND fencing_token = {fencingToken}
+            """, cancellationToken);
+        return affected == 1;
+    }
+
+    public async Task<bool> IsCancellationRequestedAsync(
+        Guid jobId, string workerId, long fencingToken, CancellationToken cancellationToken)
+    {
+        return await _db.ImportJobs.AsNoTracking().AnyAsync(job =>
+            job.Id == jobId && job.Status == ImportJobStatus.Processing &&
+            job.LockedBy == workerId && job.FencingToken == fencingToken && job.CancelRequested,
+            cancellationToken);
+    }
+
+    public async Task<bool> UpdateProgressAsync(
+        Guid jobId, string workerId, long fencingToken, long processed, long succeeded,
+        long errors, long lastRecord, CancellationToken cancellationToken)
+    {
+        var affected = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE import_jobs
+            SET processed_records = {processed},
+                success_count = {succeeded},
+                error_count = {errors},
+                last_processed_record = {lastRecord}
+            WHERE id = {jobId} AND status = 'Processing'
+              AND locked_by = {workerId} AND fencing_token = {fencingToken}
+            """, cancellationToken);
+        return affected == 1;
+    }
+
+    public async Task<bool> CompleteAsync(
+        Guid jobId, string workerId, long fencingToken, DateTimeOffset completedAt,
+        CancellationToken cancellationToken)
+    {
+        var affected = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE import_jobs
+            SET status = CASE WHEN error_count > 0 THEN 'PartiallyCompleted' ELSE 'Completed' END,
+                completed_at = {completedAt}, lease_until = NULL, locked_by = NULL,
+                retryable = false, next_retry_at = NULL
+            WHERE id = {jobId} AND status = 'Processing'
+              AND locked_by = {workerId} AND fencing_token = {fencingToken}
+            """, cancellationToken);
+        return affected == 1;
+    }
+
+    public async Task<bool> FailAsync(
+        Guid jobId, string workerId, long fencingToken, string failureCode, string reason,
+        DateTimeOffset completedAt, CancellationToken cancellationToken)
+    {
+        var affected = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE import_jobs
+            SET status = 'Failed', failure_code = {failureCode}, failure_reason = {reason},
+                retryable = false, next_retry_at = NULL, completed_at = {completedAt},
+                lease_until = NULL, locked_by = NULL
+            WHERE id = {jobId} AND status = 'Processing'
+              AND locked_by = {workerId} AND fencing_token = {fencingToken}
+            """, cancellationToken);
+        return affected == 1;
+    }
+
     public Task SaveChangesAsync(CancellationToken cancellationToken) =>
         _db.SaveChangesAsync(cancellationToken);
 

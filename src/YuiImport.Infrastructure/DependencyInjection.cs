@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using YuiImport.Application.Common;
@@ -24,11 +24,14 @@ public static class DependencyInjection
         services.AddDbContext<ImportDbContext>(options => options.UseNpgsql(connectionString));
         services.AddScoped<IImportJobRepository, EfImportJobRepository>();
         services.AddScoped<ICustomerRepository, EfCustomerRepository>();
+        services.AddScoped<ICustomerBulkWriter, PostgresCustomerBulkWriter>();
         services.AddScoped<IImportErrorRepository, EfImportErrorRepository>();
         services.AddScoped<IImportReportReader, EfImportReportReader>();
         services.AddScoped<IImportFileStore, LocalImportFileStore>();
         services.AddSingleton<ICsvRecordStream, CsvRecordStream>();
+        services.AddScoped<ImportJobProcessor>();
         services.AddHostedService<ImportProcessingWorker>();
         return services;
     }
 }
+
