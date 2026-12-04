@@ -22,7 +22,7 @@ services:
       ASPNETCORE_URLS: http://+:8080
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=yui_import;Username=yui;Password=${POSTGRES_PASSWORD}
       Import__StoragePath: /app/data/imports
-      Import__WorkerEnabled: "false"
+      Import__WorkerEnabled: "true"
     ports:
       - "8080:8080"
     volumes:

@@ -6,7 +6,10 @@ using Microsoft.Extensions.Options;
 using YuiImport.Application.Common;
 using YuiImport.Application.DTOs;
 using YuiImport.Application.Interfaces;
+using YuiImport.Application.Imports;
 using YuiImport.Domain.Entities;
+using YuiImport.Domain.Enums;
+using YuiImport.Domain.Imports;
 using YuiImport.Infrastructure.Persistence;
 
 namespace YuiImport.Infrastructure.BackgroundJobs;
@@ -15,7 +18,7 @@ public sealed class ImportJobProcessor
 {
     private readonly ImportDbContext _db;
     private readonly IImportJobRepository _jobs;
-    private readonly ICustomerBulkWriter _customerBulkWriter;
+    private readonly IDuplicateBatchStore _duplicateBatchStore;
     private readonly ICsvRecordStream _csv;
     private readonly IValidator<CsvCustomerRow> _validator;
     private readonly ImportOptions _options;
@@ -23,14 +26,14 @@ public sealed class ImportJobProcessor
     public ImportJobProcessor(
         ImportDbContext db,
         IImportJobRepository jobs,
-        ICustomerBulkWriter customerBulkWriter,
+        IDuplicateBatchStore duplicateBatchStore,
         ICsvRecordStream csv,
         IValidator<CsvCustomerRow> validator,
         IOptions<ImportOptions> options)
     {
         _db = db;
         _jobs = jobs;
-        _customerBulkWriter = customerBulkWriter;
+        _duplicateBatchStore = duplicateBatchStore;
         _csv = csv;
         _validator = validator;
         _options = options.Value;
@@ -49,6 +52,7 @@ public sealed class ImportJobProcessor
         var batchLimit = Math.Max(1, job.BatchSize);
         var batchCustomers = new List<Customer>(batchLimit);
         var batchErrors = new List<ImportError>(batchLimit);
+        var batchLineNumbers = new Dictionary<int, int>(batchLimit);
 
         await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read,
             64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -75,14 +79,27 @@ public sealed class ImportJobProcessor
             if (!validation.IsValid)
             {
                 errors++;
-                foreach (var failure in validation.Errors)
+                var firstFailure = validation.Errors[0];
+                var details = JsonSerializer.Serialize(new
                 {
-                    batchErrors.Add(ImportError.Create(
-                        job.Id, record.RecordNumber, record.PhysicalLineNumber,
-                        "VALIDATION_ERROR", failure.PropertyName, failure.ErrorMessage,
-                        record.Data.CustomerId, record.Data.NationalId,
-                        JsonSerializer.Serialize(new { record.RawRecord })));
-                }
+                    rawRecord = record.RawRecord,
+                    errors = validation.Errors.Select(failure => new
+                    {
+                        field = failure.PropertyName,
+                        message = failure.ErrorMessage
+                    })
+                });
+
+                batchErrors.Add(ImportError.Create(
+                    job.Id,
+                    record.RecordNumber,
+                    record.PhysicalLineNumber,
+                    "VALIDATION_FAILED",
+                    firstFailure.PropertyName,
+                    firstFailure.ErrorMessage,
+                    record.Data.CustomerId,
+                    record.Data.NationalId,
+                    details));
             }
             else
             {
@@ -93,6 +110,7 @@ public sealed class ImportJobProcessor
                     DateOnly.ParseExact(row.BirthDate!, "yyyy-MM-dd", CultureInfo.InvariantCulture),
                     DateTimeOffset.Parse(row.CreatedDate!, CultureInfo.InvariantCulture),
                     job.Id, record.RecordNumber, DateTimeOffset.UtcNow));
+                batchLineNumbers[record.RecordNumber] = record.PhysicalLineNumber;
                 succeeded++;
             }
 
@@ -108,27 +126,63 @@ public sealed class ImportJobProcessor
             await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
             if (batchCustomers.Count > 0)
             {
-                var skippedRecords = await _customerBulkWriter.InsertAsync(batchCustomers, cancellationToken);
-                if (skippedRecords.Count > 0)
-                {
-                    var skippedSet = skippedRecords.ToHashSet();
-                    foreach (var customer in batchCustomers.Where(item => skippedSet.Contains(item.SourceRecordNumber)))
-                    {
-                        batchErrors.Add(ImportError.Create(
-                            job.Id,
-                            customer.SourceRecordNumber,
-                            null,
-                            "DUPLICATE_CUSTOMER",
-                            null,
-                            "CustomerId or NationalId already exists.",
-                            customer.CustomerId,
-                            customer.NationalId,
-                            null));
-                    }
+                var candidates = batchCustomers
+                    .Select(customer => new ImportCandidate(
+                        customer.SourceRecordNumber,
+                        customer.CustomerId,
+                        customer.FirstName,
+                        customer.LastName,
+                        customer.NationalId,
+                        customer.Email,
+                        customer.Phone,
+                        customer.BirthDate,
+                        customer.CreatedDate))
+                    .ToArray();
 
-                    succeeded -= skippedRecords.Count;
-                    errors += skippedRecords.Count;
+                var duplicateResult = await DuplicateBatchCoordinator.ExecuteAsync(
+                    job.Id,
+                    candidates,
+                    _duplicateBatchStore,
+                    DateTimeOffset.UtcNow,
+                    cancellationToken);
+
+                foreach (var rejected in duplicateResult.Rejected)
+                {
+                    var errorCode = rejected.PrimaryErrorCode
+                        ?? DuplicateBatchPlanner.DuplicateInDatabase;
+                    var details = JsonSerializer.Serialize(rejected.Conflicts.Select(conflict => new
+                    {
+                        code = errorCode,
+                        field = conflict.FieldName,
+                        origin = conflict.Origin == DuplicateOrigin.InFile ? "in_file" : "database",
+                        conflictingRecordNumber = conflict.ConflictingRecordNumber,
+                        conflictingJobId = conflict.ConflictingJobId
+                    }));
+
+                    var message = errorCode == DuplicateBatchPlanner.DuplicateInFile
+                        ? "CustomerId or NationalId conflicts with an earlier record in this import."
+                        : "CustomerId or NationalId already exists in the database.";
+
+                    int? lineNumber = batchLineNumbers.TryGetValue(
+                        rejected.RecordNumber,
+                        out var physicalLineNumber)
+                        ? physicalLineNumber
+                        : null;
+
+                    batchErrors.Add(ImportError.Create(
+                        job.Id,
+                        rejected.RecordNumber,
+                        lineNumber,
+                        errorCode,
+                        rejected.PrimaryField,
+                        message,
+                        rejected.Candidate.CustomerId,
+                        rejected.Candidate.NationalId,
+                        details));
                 }
+
+                succeeded -= duplicateResult.Rejected.Count;
+                errors += duplicateResult.Rejected.Count;
             }
 
             if (batchErrors.Count > 0)
@@ -153,6 +207,7 @@ public sealed class ImportJobProcessor
             await transaction.CommitAsync(cancellationToken);
             batchCustomers.Clear();
             batchErrors.Clear();
+            batchLineNumbers.Clear();
         }
     }
 }

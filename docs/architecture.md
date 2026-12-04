@@ -640,7 +640,7 @@ Aşağıdaki noktalar bu turda varsayımla kapatılmadı.
 3. Batch müşteri insert’i, hata insert’i, sayaçlar ve `last_processed_record` aynı transaction’da ilerler. Bu sayede commit edilen batch yeniden oynatılmaz; commit edilmeyen batch resume sırasında tekrar işlenebilir.
 4. SHA-256 ham bayt özetidir. Satır sonu dönüşümü veya yeniden kaydetme özeti değiştirir. Aynı mantıksal CSV, farklı bayt dizisiyle aynı anahtara gelirse 409 olur.
 5. `FOR UPDATE SKIP LOCKED` ile alma SQL’i worker tarafından kullanılır. Lease yenileme ve eski fencing token ile yazma engeli PostgreSQL integration testleriyle doğrulanır.
-6. Binary COPY tasarımda duruyor. Test edilen yazma yolu, çakışmayı gözleyebilen insert’tir. COPY’nin unique ihlalinde tüm komutu düşürmesi nedeniyle kazanan yazma, çakışma dönüşü veren insert ile yapılır. COPY’ye geçiş ayrı ölçüm ister.
+6. Binary COPY, worker’ın gerçek batch yazma yolunda geçici staging tablosuna uygulanır. Staging’den `INSERT ... ON CONFLICT DO NOTHING RETURNING` ile merge edilir. 1 milyon kayıtlık throughput ve bellek ölçümü henüz yapılmadı.
 
 
 ## 26. Dosya saklama ve temizlik

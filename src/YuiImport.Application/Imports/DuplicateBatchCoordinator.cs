@@ -39,15 +39,6 @@ public static class DuplicateBatchCoordinator
                 occupancy.CustomerIds,
                 currentJobId);
 
-Console.WriteLine($"PENDING: {string.Join(", ", pending.Select(x => x.RecordNumber))}");
-
-foreach (var row in plan)
-{
-    Console.WriteLine(
-        $"PLAN: Record={row.RecordNumber}, Winner={row.IsWinner}, " +
-        $"Code={row.PrimaryErrorCode}, " +
-        $"Conflicts={string.Join(", ", row.Conflicts.Select(c => $"{c.FieldName}:{c.Origin}"))}");
-}
             // Database conflicts are definitive: an existing database key
             // cannot become available because another row in this batch succeeds.
             var databaseRejected = plan
@@ -61,8 +52,6 @@ foreach (var row in plan)
                 .ToHashSet();
 
             rejected.AddRange(databaseRejected);
-            Console.WriteLine(
-    $"DATABASE REJECTED: {string.Join(", ", databaseRejected.Select(x => x.RecordNumber))}");
 
             // Keep file-only conflicts pending because their provisional
             // winner may fail to insert due to a concurrent database write.
@@ -88,8 +77,6 @@ foreach (var row in plan)
                 cancellationToken);
 
             var insertedSet = inserted as ISet<int> ?? inserted.ToHashSet();
-
-            Console.WriteLine($"INSERTED: {string.Join(", ", insertedSet)}");
 
             if (insertedSet.Count == 0)
             {

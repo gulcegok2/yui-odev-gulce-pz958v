@@ -24,7 +24,11 @@ public static class DependencyInjection
         services.AddDbContext<ImportDbContext>(options => options.UseNpgsql(connectionString));
         services.AddScoped<IImportJobRepository, EfImportJobRepository>();
         services.AddScoped<ICustomerRepository, EfCustomerRepository>();
-        services.AddScoped<ICustomerBulkWriter, PostgresCustomerBulkWriter>();
+        services.AddScoped<PostgresCustomerBulkWriter>();
+        services.AddScoped<ICustomerBulkWriter>(provider =>
+            provider.GetRequiredService<PostgresCustomerBulkWriter>());
+        services.AddScoped<IDuplicateBatchStore>(provider =>
+            provider.GetRequiredService<PostgresCustomerBulkWriter>());
         services.AddScoped<IImportErrorRepository, EfImportErrorRepository>();
         services.AddScoped<IImportReportReader, EfImportReportReader>();
         services.AddScoped<IImportFileStore, LocalImportFileStore>();

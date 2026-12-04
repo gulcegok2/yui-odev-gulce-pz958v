@@ -5,8 +5,7 @@ using YuiImport.Application.Interfaces;
 using YuiImport.Domain.Entities;
 using YuiImport.Domain.Imports;
 using YuiImport.Infrastructure.Persistence;
-using YuiImport.Infrastructure.Services;
-using Xunit.Abstractions;
+using YuiImport.Infrastructure.Repositories;
 
 namespace YuiImport.IntegrationTests;
 
@@ -39,14 +38,9 @@ public sealed class PostgresCollection : ICollectionFixture<PostgresFixture>
 public sealed class DuplicateRacePostgresTests
 {
     private readonly PostgresFixture _postgres;
-    private readonly ITestOutputHelper _output;
-
-    public DuplicateRacePostgresTests(
-        PostgresFixture postgres,
-        ITestOutputHelper output)
+    public DuplicateRacePostgresTests(PostgresFixture postgres)
     {
         _postgres = postgres;
-        _output = output;
     }
 
     [Fact]
@@ -56,22 +50,24 @@ public sealed class DuplicateRacePostgresTests
         var job1 = Guid.NewGuid();
         var job2 = Guid.NewGuid();
         var options = Options();
-        await using (var db = new ImportDbContext(options))
+        await using (var setup = new ImportDbContext(options))
         {
-            db.ImportJobs.Add(Job(job1, "a"));
-            db.ImportJobs.Add(Job(job2, "b"));
-            await db.SaveChangesAsync();
+            setup.ImportJobs.Add(Job(job1, "a"));
+            setup.ImportJobs.Add(Job(job2, "b"));
+            await setup.SaveChangesAsync();
         }
 
-        await using var session = await PostgresDuplicateBatchSession.BeginAsync(_postgres.ConnectionString, CancellationToken.None);
-        var store = new CommitCompetitorAfterFirstRead(session, options, job2);
+        await using var db = new ImportDbContext(options);
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var writer = new PostgresCustomerBulkWriter(db);
+        var store = new CommitCompetitorAfterFirstRead(writer, options, job2);
         var result = await DuplicateBatchCoordinator.ExecuteAsync(
             job1,
             new[] { Candidate(10, "A", "X"), Candidate(20, "B", "X") },
             store,
             DateTimeOffset.UtcNow,
             CancellationToken.None);
-        await session.CommitAsync(CancellationToken.None);
+        await transaction.CommitAsync();
 
         Assert.Equal(20, Assert.Single(result.ConfirmedWinners).RecordNumber);
         var rejected = Assert.Single(result.Rejected);
@@ -87,10 +83,10 @@ public sealed class DuplicateRacePostgresTests
 
     private static async Task ClearCustomersAsync(
     DbContextOptions<ImportDbContext> options)
-{
-    await using var db = new ImportDbContext(options);
-    await db.Customers.ExecuteDeleteAsync();
-}
+    {
+        await using var db = new ImportDbContext(options);
+        await db.Customers.ExecuteDeleteAsync();
+    }
 
     [Fact]
     public async Task EqualTextInNationalIdAndCustomerIdCanBothBeStored()
@@ -98,23 +94,72 @@ public sealed class DuplicateRacePostgresTests
         var jobId = Guid.NewGuid();
         var options = Options();
         await ClearCustomersAsync(options);
-        await using (var db = new ImportDbContext(options))
+        await using (var setup = new ImportDbContext(options))
         {
-            db.ImportJobs.Add(Job(jobId, "c"));
-            await db.SaveChangesAsync();
+            setup.ImportJobs.Add(Job(jobId, "c"));
+            await setup.SaveChangesAsync();
         }
 
-        await using var session = await PostgresDuplicateBatchSession.BeginAsync(_postgres.ConnectionString, CancellationToken.None);
+        await using var db = new ImportDbContext(options);
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var writer = new PostgresCustomerBulkWriter(db);
         var result = await DuplicateBatchCoordinator.ExecuteAsync(
             jobId,
             new[] { Candidate(10, "X", "1"), Candidate(20, "1", "X") },
-            session,
+            writer,
             DateTimeOffset.UtcNow,
             CancellationToken.None);
-        await session.CommitAsync(CancellationToken.None);
+        await transaction.CommitAsync();
 
         Assert.Equal(2, result.ConfirmedWinners.Count);
         Assert.Empty(result.Rejected);
+    }
+
+    [Fact]
+    public async Task GreedyDuplicatePlanDoesNotReserveKeysFromRejectedRows()
+    {
+        var jobId = Guid.NewGuid();
+        var options = Options();
+        await ClearCustomersAsync(options);
+
+        await using (var setup = new ImportDbContext(options))
+        {
+            setup.ImportJobs.Add(Job(jobId, "greedy"));
+            await setup.SaveChangesAsync();
+        }
+
+        await using var db = new ImportDbContext(options);
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var writer = new PostgresCustomerBulkWriter(db);
+
+        var result = await DuplicateBatchCoordinator.ExecuteAsync(
+            jobId,
+            new[]
+            {
+                Candidate(10, "A", "X"),
+                Candidate(20, "A", "Y"),
+                Candidate(30, "B", "Y")
+            },
+            writer,
+            DateTimeOffset.UtcNow,
+            CancellationToken.None);
+
+        await transaction.CommitAsync();
+
+        Assert.Equal(new[] { 10, 30 }, result.ConfirmedWinners
+            .Select(row => row.RecordNumber)
+            .OrderBy(number => number)
+            .ToArray());
+        Assert.Equal(20, Assert.Single(result.Rejected).RecordNumber);
+
+        await using var verify = new ImportDbContext(options);
+        var customers = await verify.Customers
+            .OrderBy(customer => customer.SourceRecordNumber)
+            .ToListAsync();
+
+        Assert.Equal(new[] { 10, 30 }, customers
+            .Select(customer => customer.SourceRecordNumber)
+            .ToArray());
     }
 
     private DbContextOptions<ImportDbContext> Options() =>
@@ -129,13 +174,13 @@ public sealed class DuplicateRacePostgresTests
 
     private sealed class CommitCompetitorAfterFirstRead : IDuplicateBatchStore
     {
-        private readonly PostgresDuplicateBatchSession _inner;
+        private readonly IDuplicateBatchStore _inner;
         private readonly DbContextOptions<ImportDbContext> _options;
         private readonly Guid _otherJobId;
         private int _reads;
 
         public CommitCompetitorAfterFirstRead(
-            PostgresDuplicateBatchSession inner,
+            IDuplicateBatchStore inner,
             DbContextOptions<ImportDbContext> options,
             Guid otherJobId)
         {

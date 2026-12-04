@@ -1,47 +1,47 @@
 # Kararlar ve kapanmayan riskler
 
-Ayrıntılı akış `docs/architecture.md` dosyasındadır. Bu dosya, kodun şu an uyduğu kararları ve henüz kapanmayan riskleri tutar.
+Ayrıntılı akış `docs/architecture.md` dosyasındadır. Bu dosya, uygulanan davranışı ve açık kalan varsayımları özetler.
 
 ## Korunan kararlar
 
-- Clean Architecture ve PostgreSQL kuyruğu.
-- `NationalId` ile `CustomerId` ayrı kümelerdir. Aynı metin iki alanı çakıştırmaz.
-- Kazanan seçimi açgözlüdür. Kaybeden satır anahtar tutmaz.
-- Transaction dışındaki ön sorgu eleme kaynağı değildir. Unique çakışması olan geçici kazanan, aynı batch’te yalnızca onun tuttuğu anahtarla elenen satırı kalıcı olarak düşürmez. `A/X` yazılamazsa `B/X` yeniden planlanır.
-- Idempotency anahtarı dosya SHA-256 özeti ile birlikte değerlendirilir.
-- Retry yalnızca `TRANSIENT_DATABASE` ve `TRANSIENT_IO` sonrası açıktır. Otomatik ve manuel geçiş deneme sayısını artırmaz. Eşzamanlı geçiş tek koşullu `UPDATE` ile yapılır.
-- Bu makinede SDK 8.0.403 olduğu için hedef `net8.0` dur. Tasarım hedefi .NET 10 LTS idi.
+- Clean Architecture ve PostgreSQL tabanlı kalıcı kuyruk.
+- `NationalId` ile `CustomerId` ayrı unique kümelerdir. Aynı metin farklı alanlarda çakışma oluşturmaz.
+- Duplicate seçimi kayıt numarasına göre açgözlüdür. Kaybeden satır, diğer anahtarını rezerve etmez.
+- Ön sorgu yalnızca adayları planlamak içindir; unique index nihai yarış kontrolüdür.
+- Idempotency anahtarı ham dosyanın SHA-256 özetiyle birlikte değerlendirilir.
+- Retry yalnızca sınıflandırılmış geçici PostgreSQL/IO hatalarında açıktır. Otomatik ve manuel retry deneme sayısını artırmaz.
+- .NET 8 (`net8.0`) hedefi, mevcut geliştirme ortamındaki SDK uyumluluğu nedeniyle korunmuştur. .NET 8 destek süresi Kasım 2026'da sona erdiği için .NET 10'a geçiş açık teknik borçtur.
 
 ## CSV sözleşmesi
 
-- CSV UTF-8 (BOM destekli), virgülle ayrılmış ve başlık satırlı olmalıdır.
-- Zorunlu başlıklar: `Customer ID`, `First Name`, `Last Name`, `National ID`, `Email`, `Phone`, `Birth Date`, `Created Date`. Başlık karşılaştırması büyük/küçük harf ve boşluk/noktalama farklarını yok sayar.
-- `Birth Date` biçimi `yyyy-MM-dd`; `Created Date` biçimi saat dilimi içeren ISO-8601 (`yyyy-MM-ddTHH:mm:ssZ` veya offsetli eşdeğeri) olmalıdır.
-- CSV parser satırları `IAsyncEnumerable` ile verir; dosyanın tamamını belleğe almaz. Her kayıtta mantıksal kayıt numarası, fiziksel satır numarası ve ham kayıt metni taşınır.
-- T.C. kimlik numarası 11 haneli olmalı, sıfırla başlamamalı ve 10./11. hane kontrol algoritmasını sağlamalıdır.
-- Dosya içi ve veritabanı kaynaklı Customer ID/National ID çakışmaları mevcut duplicate planlayıcısında ele alınır. Email alanı şu an UNIQUE değildir ve duplicate planına dahil değildir. Email’in zorunlu benzersizlik kuralı olup olmadığı netleştirilip staging/veritabanı aşamasında uygulanmalıdır.
+- UTF-8 (BOM destekli), virgülle ayrılmış ve başlık satırlı CSV.
+- Zorunlu başlıklar: `Customer ID`, `First Name`, `Last Name`, `National ID`, `Email`, `Phone`, `Birth Date`, `Created Date`.
+- Başlık eşleştirmesi büyük/küçük harf ve noktalama/boşluk farklarını normalize eder.
+- `Birth Date` biçimi `yyyy-MM-dd`; `Created Date` saat dilimi içeren ISO-8601 olmalıdır.
+- Parser `IAsyncEnumerable` ile kayıt üretir; tüm dosyayı belleğe almaz.
+- `NationalId` 11 rakam ve checksum kurallarını sağlar. `Email` ve `Phone` duplicate anahtarı değildir.
 
 ## Kodda olan
 
-- Domain kuralları, doğrulama, yükleme, sorgular, retry/cancel kapısı.
-- PostgreSQL üzerinde batch kazanan yazma ve yarış integration testi.
-- Worker kayıtlıdır ve varsayılan olarak kapalıdır.
+- Akışlı CSV upload, SHA-256 ve idempotency kontrolü.
+- Background worker ile PostgreSQL job claim, lease, heartbeat, fencing, retry ve cancellation.
+- Batch seviyesinde duplicate occupancy sorgusu ve açgözlü kazanan planı.
+- Kazananların Npgsql binary COPY ile geçici staging tablosuna yazılması; merge sırasında `ON CONFLICT DO NOTHING RETURNING` kullanılması.
+- Müşteri yazımı, duplicate/validation hata kayıtları ve progress sayaçlarının batch transaction'ında tutulması.
+- Hata listeleme ve filtreli CSV export.
+- Süreli dosya retention, stale partial ve orphan dosya temizliği.
 
-## Kodda olmayan
+## Çalıştırma davranışı
 
-- CSV parser/streaming altyapısı eklendi; parser henüz worker akışına bağlanmadı. Worker döngüsü hâlâ eksik.
-- `FOR UPDATE SKIP LOCKED` ile job alma.
-- Lease yenileme ve fencing ile batch commit.
-- Hata satırlarının batch transaction’ına yazılması.
-- Dosya temizlik taraması.
-- Hata CSV export.
-- Binary COPY.
+- `Import:WorkerEnabled` varsayılan olarak `false`'tur; yerel API çalıştırırken `Import__WorkerEnabled=true` verilmelidir.
+- Docker Compose worker'ı etkinleştirir.
+- Dosya temizleme worker'ı da aynı ayarı izler.
 
 ## Kapanmayan riskler
 
-1. Çakışan satır ikinci okumada görünmezse kayıt `DUPLICATE_IN_DATABASE` olur ve `conflictingJobId` boş kalabilir. Bunun görünürlük boşluğu mu olduğu ayırt edilmez.
-2. Müşteri insert’i ile hata/sayaç güncellemesi worker’da henüz tek transaction değildir. Bu bağ yazılmadan batch’in yeniden çalışması güvenli sayılmaz.
-3. İki job aynı anda aynı `B/X` değerini yazarsa unique index birini düşürür. Bu doğrudur. Sayaçlar aynı transaction’da olmadığı sürece çift hata satırı riski durur.
-4. SHA-256 ham bayt özetidir. Satır sonu değişirse aynı anahtar 409 döner.
-5. Lease, fencing ve ölü worker’dan devam integration testiyle doğrulanmamıştır.
-6. .NET 8 destek penceresi Kasım 2026’da kapanmıştır. SDK 10 kurulunca hedef çerçeve yükseltilmelidir.
+1. 1 milyon kayıtlık throughput, bellek ve GC benchmark'ı henüz çalıştırılmadı.
+2. Dosyalar yerel `StoragePath` üzerinde tutulur. Birden fazla API replikası aynı dosyalara erişecekse paylaşımlı volume veya ortak object storage gerekir.
+3. SHA-256 ham bayt özeti kullanır. Satır sonu dönüşümü veya yeniden kaydetme idempotency hash'ini değiştirir.
+4. Kimlik doğrulama bu uygulama kapsamına eklenmedi.
+5. `Email` ve `Phone` için unique kuralı yoktur; iş kuralı farklıysa ayrıca kararlaştırılmalıdır.
+6. .NET 8 destek süresi sona ermiştir. SDK 10 ve bağımlılık uyumluluğu doğrulandıktan sonra `net10.0` hedeflenmelidir.

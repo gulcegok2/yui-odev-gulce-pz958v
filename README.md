@@ -1,17 +1,17 @@
 # YUI Import
 
-Yüksek hacimli CSV müşteri aktarımı için ASP.NET Core API. Dosya diske yazılır, bir import job oluşur ve durum PostgreSQL’de tutulur. CSV’yi okuyup müşteri yazan worker bu turda kapalıdır.
+ASP.NET Core API für hochvolumigen CSV-Kundenimport. Uploads werden gestreamt auf dem Datenträger gespeichert; PostgreSQL verwaltet Import-Jobs und Status. Ein Background Worker verarbeitet die CSV-Dateien in begrenzten Batches und schreibt Kunden über PostgreSQL Binary COPY in eine temporäre Staging-Tabelle.
 
-## Teknolojiler
+## Technologien
 
-- .NET 8 (`net8.0`). Bu makinede kurulu SDK 8.0.403. Tasarım hedefi .NET 10 LTS idi.
-- ASP.NET Core, EF Core 8, Npgsql, PostgreSQL 17
-- FluentValidation, Serilog, Swagger
+- .NET 8 (`net8.0`), ASP.NET Core, EF Core 8, Npgsql
+- PostgreSQL 17, CsvHelper, FluentValidation
+- Serilog, Swagger
 - xUnit, Testcontainers
 
-## Mimari
+## Architektur
 
-`docs/architecture.md` akışı anlatır. `docs/DECISIONS.md` kodun nerede durduğunu ve kapanmayan riskleri yazar.
+`docs/architecture.md` beschreibt den Datenfluss und die technischen Entscheidungen. `docs/DECISIONS.md` dokumentiert die getroffenen Annahmen und verbleibenden Risiken.
 
 ```text
 src/YuiImport.Api
@@ -22,24 +22,35 @@ tests/YuiImport.UnitTests
 tests/YuiImport.IntegrationTests
 ```
 
-## Kurulum
+## Çalıştırma
+
+Gerekli ortam değişkenlerini ayarla:
 
 ```powershell
-dotnet restore YuiImport.sln
-dotnet build YuiImport.sln
+$env:POSTGRES_PASSWORD = "<parola>"
 ```
 
-PostgreSQL bağlantısı:
+Ardından:
 
 ```powershell
-$env:ConnectionStrings__Postgres = "Host=localhost;Port=5432;Database=yui_import;Username=yui;Password=<parola>"
-$env:POSTGRES_PASSWORD = "<parola>"
 docker compose up --build
 ```
 
-`appsettings.json` içinde parola yoktur. `.env.example` yalnızca yer tutucudur.
+Docker Compose PostgreSQL ve API'yi başlatır; `Import__WorkerEnabled=true` ile import ve dosya temizleme worker'larını etkinleştirir. API `http://localhost:8080` adresindedir ve Swagger kök yoldadır.
 
-API `http://localhost:8080` adresindedir. Swagger kök yoldadır. Migration, veritabanı ayağa kalktıktan sonra `scripts/README.md` içindeki komutla üretilir veya uygulanır.
+Şema migration'ı veritabanı ilk kez kullanılmadan önce uygulanmalıdır. Migration komutları `scripts/README.md` içindedir.
+
+### Yerel API çalıştırma
+
+API'yi Docker dışında çalıştırırken PostgreSQL bağlantısını ve worker ayarını ver:
+
+```powershell
+$env:ConnectionStrings__Postgres = "Host=localhost;Port=5432;Database=yui_import;Username=yui;Password=<parola>"
+$env:Import__WorkerEnabled = "true"
+dotnet run --project src/YuiImport.Api
+```
+
+`appsettings.json` içinde parola bulunmaz. `Import:WorkerEnabled` varsayılan olarak `false` olduğundan yerel çalıştırmada worker ayrıca etkinleştirilmelidir.
 
 ## Test
 
@@ -48,12 +59,8 @@ dotnet test tests/YuiImport.UnitTests
 dotnet test tests/YuiImport.IntegrationTests
 ```
 
-Integration testleri Docker ve `postgres:17-alpine` imajını kullanır. Docker yoksa bu proje çalışmaz. Çalıştırılmayan test başarılı sayılmaz.
+Integration testleri Docker ve `postgres:17-alpine` imajını kullanır. Docker yoksa integration testleri çalışmaz.
 
-## Bu turda tamam olmayanlar
+## Performans notu
 
-- Streaming CSV okuma
-- Background worker’ın job alması ve batch işlemesi
-- `FOR UPDATE SKIP LOCKED`, lease ve fencing’in çalışır hali
-- Dosya saklama temizliği
-- Binary COPY
+CSV okuma ve batch yazma akışı streaming olarak uygulanmıştır. 1 milyon kayıtlık benchmark henüz çalıştırılmadı; bellek ve throughput hakkında ölçülmemiş değer iddia edilmez.

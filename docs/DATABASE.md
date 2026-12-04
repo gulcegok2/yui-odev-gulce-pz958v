@@ -35,6 +35,8 @@ Retry indexi: `next_retry_at` WHERE `status = 'Failed' AND retryable = true`.
 
 Index: `(import_job_id, record_number)`.
 
-## Henüz uygulanmayan SQL
+## Batch yazma
 
-`FOR UPDATE SKIP LOCKED` alma cümlesi `docs/architecture.md` içindedir. Worker bu cümleyi çalıştırmaz. Binary COPY de yazma yolunda değildir. Kazanan yazma, test edilen `INSERT ... ON CONFLICT DO NOTHING RETURNING` cümlesidir.
+Worker, geçerli batch kayıtlarını önce bağlantı-özel geçici staging tablosuna Npgsql binary COPY ile aktarır. Ardından `INSERT INTO customers ... ON CONFLICT DO NOTHING RETURNING source_record_number` ile müşterileri yazar.
+
+Staging tablosu batch transaction'ı içinde oluşturulur ve commit/rollback sonunda kaldırılır. Unique indexler son yarış kontrolüdür. Yazılamayan kayıt numaraları duplicate coordinator tarafından aynı transaction içinde yeniden okunup sınıflandırılır; hata satırları ve import sayaçları da aynı transaction'da kaydedilir.
