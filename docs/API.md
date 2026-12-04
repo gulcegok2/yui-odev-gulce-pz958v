@@ -18,9 +18,29 @@ Swagger uygulamanın kökünde açılır. Başarısız istekler ProblemDetails d
 
 Rapor uçları aynı özeti döner: status adetleri, toplam başarı ve hata. Sahte kayıt üretmez.
 
-## Bilinçli olarak 501
+## Hata listeleme ve CSV export
 
-- `GET /api/imports/{jobId}/errors/export` — akışlı CSV export yazılmadı.
+- `GET /api/imports/{jobId}/errors` — hata kayıtlarını sayfalı döndürür.
+- `GET /api/imports/{jobId}/errors/export` — hata kayıtlarını CSV olarak akışlı biçimde dışa aktarır.
+
+Her iki endpoint de aşağıdaki filtreleri destekler:
+
+- `errorCode`: Hata koduna göre filtreleme.
+- `fieldName`: Hatanın oluştuğu alana göre filtreleme.
+
+Örnekler:
+
+- `/api/imports/{jobId}/errors?errorCode=INVALID_EMAIL`
+- `/api/imports/{jobId}/errors?fieldName=Email`
+- `/api/imports/{jobId}/errors/export?errorCode=INVALID_EMAIL`
+- `/api/imports/{jobId}/errors/export?errorCode=INVALID_EMAIL&fieldName=Email`
+
+CSV export:
+- UTF-8 BOM ile çıktı üretir.
+- CSV alanlarını çift tırnak kurallarına göre escape eder.
+- Hata kayıtlarını belleğe toplamak yerine sıralı biçimde stream eder.
+- Dosya adı `import-errors-{jobId}.csv` biçimindedir.
+- Bulunmayan import işi için 404 döndürür.
 
 ## Bağlantı
 

@@ -55,6 +55,5 @@ Integration testleri Docker ve `postgres:17-alpine` imajını kullanır. Docker 
 - Streaming CSV okuma
 - Background worker’ın job alması ve batch işlemesi
 - `FOR UPDATE SKIP LOCKED`, lease ve fencing’in çalışır hali
-- Hata CSV export
 - Dosya saklama temizliği
 - Binary COPY
