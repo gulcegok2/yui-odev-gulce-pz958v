@@ -33,7 +33,8 @@ public sealed class EfImportReportReader : IImportReportReader
                 Status = group.Key,
                 Count = group.Count(),
                 Success = group.Sum(job => job.SuccessCount),
-                Error = group.Sum(job => job.ErrorCount)
+                Error = group.Sum(job => job.ErrorCount),
+                Duplicate = group.Sum(job => job.DuplicateCount)
             })
             .ToListAsync(cancellationToken);
 
@@ -46,6 +47,7 @@ public sealed class EfImportReportReader : IImportReportReader
             Count(ImportJobStatus.Failed),
             Count(ImportJobStatus.PartiallyCompleted),
             groups.Sum(group => group.Success),
-            groups.Sum(group => group.Error));
+            groups.Sum(group => group.Error),
+            groups.Sum(group => group.Duplicate));
     }
 }

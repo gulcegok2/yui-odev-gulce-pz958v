@@ -10,6 +10,7 @@ public sealed record ImportJobDto(
     long ProcessedRecords,
     long SuccessCount,
     long ErrorCount,
+    long DuplicateCount,
     long LastProcessedRecord,
     long? TotalRecords,
     bool Retryable,
@@ -28,6 +29,7 @@ public sealed record ImportProgressDto(
     long ProcessedRecords,
     long SuccessCount,
     long ErrorCount,
+    long DuplicateCount,
     long? TotalRecords);
 
 public sealed record ImportErrorDto(
@@ -62,7 +64,8 @@ public sealed record ImportReportDto(
     int Failed,
     int PartiallyCompleted,
     long SuccessCount,
-    long ErrorCount);
+    long ErrorCount,
+    long DuplicateCount);
 
 public sealed record UploadAcceptedDto(Guid JobId, ImportJobStatus Status, bool Existing);
 

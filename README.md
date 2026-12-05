@@ -1,17 +1,17 @@
 # YUI Import
 
-ASP.NET Core API für hochvolumigen CSV-Kundenimport. Uploads werden gestreamt auf dem Datenträger gespeichert; PostgreSQL verwaltet Import-Jobs und Status. Ein Background Worker verarbeitet die CSV-Dateien in begrenzten Batches und schreibt Kunden über PostgreSQL Binary COPY in eine temporäre Staging-Tabelle.
+An ASP.NET Core API for high-volume CSV customer import. Uploads are streamed to disk; PostgreSQL manages import jobs and their status. A background worker processes the CSV files in bounded batches and writes customers into a temporary staging table through PostgreSQL binary COPY.
 
-## Technologien
+## Technologies
 
 - .NET 8 (`net8.0`), ASP.NET Core, EF Core 8, Npgsql
 - PostgreSQL 17, CsvHelper, FluentValidation
 - Serilog, Swagger
 - xUnit, Testcontainers
 
-## Architektur
+## Architecture
 
-`docs/architecture.md` beschreibt den Datenfluss und die technischen Entscheidungen. `docs/DECISIONS.md` dokumentiert die getroffenen Annahmen und verbleibenden Risiken.
+`docs/architecture.md` describes the data flow and the technical decisions. `docs/DECISIONS.md` documents the assumptions made and the remaining risks.
 
 ```text
 src/YuiImport.Api
@@ -22,45 +22,57 @@ tests/YuiImport.UnitTests
 tests/YuiImport.IntegrationTests
 ```
 
-## Çalıştırma
+## Running
 
-Gerekli ortam değişkenlerini ayarla:
+Set the required environment variables:
 
 ```powershell
-$env:POSTGRES_PASSWORD = "<parola>"
+$env:POSTGRES_PASSWORD = "<password>"
 ```
 
-Ardından:
+Then:
 
 ```powershell
 docker compose up --build
 ```
 
-Docker Compose PostgreSQL ve API'yi başlatır; `Import__WorkerEnabled=true` ile import ve dosya temizleme worker'larını etkinleştirir. API `http://localhost:8080` adresindedir ve Swagger kök yoldadır.
+Docker Compose starts PostgreSQL and the API; `Import__WorkerEnabled=true` enables the import and file cleanup workers. The API is available at `http://localhost:8080` and Swagger is served at the root path.
 
-Şema migration'ı veritabanı ilk kez kullanılmadan önce uygulanmalıdır. Migration komutları `scripts/README.md` içindedir.
+### Database migrations
 
-### Yerel API çalıştırma
+When Docker Compose is used, the API starts after PostgreSQL is healthy and, depending on configuration, applies the EF Core migrations automatically.
 
-API'yi Docker dışında çalıştırırken PostgreSQL bağlantısını ve worker ayarını ver:
+If the API is run locally outside Docker, the migrations must be applied before the API is started. The migration commands are described in `scripts/README.md`.
+
+### Running the API locally
+
+When running the API outside Docker, provide the PostgreSQL connection and the worker setting:
 
 ```powershell
-$env:ConnectionStrings__Postgres = "Host=localhost;Port=5432;Database=yui_import;Username=yui;Password=<parola>"
+$env:ConnectionStrings__Postgres = "Host=localhost;Port=5432;Database=yui_import;Username=yui;Password=<password>"
 $env:Import__WorkerEnabled = "true"
 dotnet run --project src/YuiImport.Api
 ```
 
-`appsettings.json` içinde parola bulunmaz. `Import:WorkerEnabled` varsayılan olarak `false` olduğundan yerel çalıştırmada worker ayrıca etkinleştirilmelidir.
+`appsettings.json` contains no password. Because `Import:WorkerEnabled` defaults to `false`, the worker must be enabled separately for local runs.
 
-## Test
+## Tests
 
 ```powershell
 dotnet test tests/YuiImport.UnitTests
 dotnet test tests/YuiImport.IntegrationTests
 ```
 
-Integration testleri Docker ve `postgres:17-alpine` imajını kullanır. Docker yoksa integration testleri çalışmaz.
+The integration tests use Docker and the `postgres:17-alpine` image. Without Docker, the integration tests do not run.
 
-## Performans notu
+## Performance note
 
-CSV okuma ve batch yazma akışı streaming olarak uygulanmıştır. 1 milyon kayıtlık benchmark henüz çalıştırılmadı; bellek ve throughput hakkında ölçülmemiş değer iddia edilmez.
+CSV reading and batch writing are implemented as streaming. The 1-million-record benchmark has not been run yet; no unmeasured claims are made about memory or throughput.
+
+## Sample CSV
+
+The file `samples/customer-10000.csv` contains 10,000 synthetic records and conforms to the API's CSV contract. Larger test files can be generated into a Git-ignored directory such as `data/` with the `scripts/generate_sample_csv.py` script, which does not accumulate rows in memory. See `samples/README.md` and `scripts/README.md` for usage details.
+
+## Import counters
+
+The import job and progress responses report successful records (`successCount`), validation errors (`errorCount`), and duplicate records (`duplicateCount`) separately. Duplicate rows are also available in the detailed error list and in the CSV export.

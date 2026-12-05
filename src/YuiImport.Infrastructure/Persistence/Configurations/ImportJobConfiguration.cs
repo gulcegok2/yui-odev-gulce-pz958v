@@ -19,6 +19,7 @@ public sealed class ImportJobConfiguration : IEntityTypeConfiguration<ImportJob>
         builder.Property(job => job.ProcessedRecords).HasColumnName("processed_records");
         builder.Property(job => job.SuccessCount).HasColumnName("success_count");
         builder.Property(job => job.ErrorCount).HasColumnName("error_count");
+        builder.Property(job => job.DuplicateCount).HasColumnName("duplicate_count").HasDefaultValue(0L);
         builder.Property(job => job.LastProcessedRecord).HasColumnName("last_processed_record");
         builder.Property(job => job.TotalRecords).HasColumnName("total_records");
         builder.Property(job => job.BatchSize).HasColumnName("batch_size");

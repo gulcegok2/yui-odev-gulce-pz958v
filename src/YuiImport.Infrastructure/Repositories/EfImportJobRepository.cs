@@ -169,13 +169,14 @@ public sealed class EfImportJobRepository : IImportJobRepository
 
     public async Task<bool> UpdateProgressAsync(
         Guid jobId, string workerId, long fencingToken, long processed, long succeeded,
-        long errors, long lastRecord, CancellationToken cancellationToken)
+        long errors, long duplicates, long lastRecord, CancellationToken cancellationToken)
     {
         var affected = await _db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE import_jobs
             SET processed_records = {processed},
                 success_count = {succeeded},
                 error_count = {errors},
+                duplicate_count = {duplicates},
                 last_processed_record = {lastRecord}
             WHERE id = {jobId} AND status = 'Processing'
               AND locked_by = {workerId} AND fencing_token = {fencingToken}
@@ -189,9 +190,16 @@ public sealed class EfImportJobRepository : IImportJobRepository
     {
         var affected = await _db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE import_jobs
-            SET status = CASE WHEN error_count > 0 THEN 'PartiallyCompleted' ELSE 'Completed' END,
-                completed_at = {completedAt}, lease_until = NULL, locked_by = NULL,
-                retryable = false, next_retry_at = NULL
+            SET status = CASE WHEN error_count > 0 OR duplicate_count > 0
+                        THEN 'PartiallyCompleted'
+                        ELSE 'Completed'
+                    END,
+            total_records = processed_records,
+            completed_at = {completedAt},
+            lease_until = NULL,
+            locked_by = NULL,
+            retryable = false,
+            next_retry_at = NULL
             WHERE id = {jobId} AND status = 'Processing'
               AND locked_by = {workerId} AND fencing_token = {fencingToken}
             """, cancellationToken);

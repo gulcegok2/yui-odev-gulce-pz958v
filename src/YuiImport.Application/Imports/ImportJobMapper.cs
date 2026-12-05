@@ -13,6 +13,7 @@ public static class ImportJobMapper
         job.ProcessedRecords,
         job.SuccessCount,
         job.ErrorCount,
+        job.DuplicateCount,
         job.LastProcessedRecord,
         job.TotalRecords,
         job.Retryable,
@@ -31,6 +32,7 @@ public static class ImportJobMapper
         job.ProcessedRecords,
         job.SuccessCount,
         job.ErrorCount,
+        job.DuplicateCount,
         job.TotalRecords);
 
     public static CustomerDto ToDto(Customer customer) => new(

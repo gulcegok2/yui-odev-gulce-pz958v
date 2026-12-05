@@ -48,6 +48,7 @@ public sealed class ImportJobProcessor
         long processed = job.ProcessedRecords;
         long succeeded = job.SuccessCount;
         long errors = job.ErrorCount;
+        long duplicates = job.DuplicateCount;
         long lastRecord = job.LastProcessedRecord;
         var batchLimit = Math.Max(1, job.BatchSize);
         var batchCustomers = new List<Customer>(batchLimit);
@@ -182,7 +183,7 @@ public sealed class ImportJobProcessor
                 }
 
                 succeeded -= duplicateResult.Rejected.Count;
-                errors += duplicateResult.Rejected.Count;
+                duplicates += duplicateResult.Rejected.Count;
             }
 
             if (batchErrors.Count > 0)
@@ -200,7 +201,7 @@ public sealed class ImportJobProcessor
                 throw new InvalidOperationException("The import lease was lost; this worker no longer owns the job.");
 
             var updated = await _jobs.UpdateProgressAsync(job.Id, workerId, job.FencingToken,
-                processed, succeeded, errors, lastRecord, cancellationToken);
+                processed, succeeded, errors, duplicates, lastRecord, cancellationToken);
             if (!updated)
                 throw new InvalidOperationException("The import progress could not be saved because the job lease was lost.");
 

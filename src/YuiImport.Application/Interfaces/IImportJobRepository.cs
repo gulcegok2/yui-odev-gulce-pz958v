@@ -17,7 +17,7 @@ public interface IImportJobRepository
     Task<ImportJob?> TryClaimNextAsync(string workerId, DateTimeOffset now, DateTimeOffset leaseUntil, int maxAttempts, CancellationToken cancellationToken);
     Task<bool> RenewLeaseAsync(Guid jobId, string workerId, long fencingToken, DateTimeOffset leaseUntil, CancellationToken cancellationToken);
     Task<bool> IsCancellationRequestedAsync(Guid jobId, string workerId, long fencingToken, CancellationToken cancellationToken);
-    Task<bool> UpdateProgressAsync(Guid jobId, string workerId, long fencingToken, long processed, long succeeded, long errors, long lastRecord, CancellationToken cancellationToken);
+    Task<bool> UpdateProgressAsync(Guid jobId, string workerId, long fencingToken, long processed, long succeeded, long errors, long duplicates, long lastRecord, CancellationToken cancellationToken);
     Task<bool> CompleteAsync(Guid jobId, string workerId, long fencingToken, DateTimeOffset completedAt, CancellationToken cancellationToken);
     Task<bool> FailAsync(
         Guid jobId,

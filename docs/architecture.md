@@ -1,14 +1,14 @@
-# YUI Teknoloji — Yüksek Hacimli CSV Aktarım Mimarisi
+# YUI Teknoloji — High-Volume CSV Import Architecture
 
-Bu belge, değerlendirme ödevinin mimari kararıdır. Uygulama kodu, solution, paket ve migration bu belgenin kapsamında değildir.
+This document is the architectural decision record for the assessment assignment. Application code, the solution, packages, and migrations are outside its scope.
 
-Tasarım hedefi **.NET 10 LTS** ve **PostgreSQL 17** idi. Bu makinede kurulu SDK yalnızca **8.0.403** olduğu için solution **net8.0** hedefler. Davranış kararı değişmez. SDK 10 kurulunca hedef çerçeve yükseltilir. .NET 8’in destek penceresi Kasım 2026’da kapanmıştır. Bu, açık bir ortam riskidir.
+The design target was **.NET 10 LTS** and **PostgreSQL 17**. Because the only SDK installed on this machine is **8.0.403**, the solution targets **net8.0**. The behavioral decisions do not change. Once SDK 10 is installed, the target framework is upgraded. The .NET 8 support window closed in November 2026. This is an explicit environment risk.
 
-Teknolojiler: ASP.NET Core Web API, C#, EF Core, PostgreSQL, Npgsql, CsvHelper, FluentValidation, Serilog, Swagger, `BackgroundService`, xUnit, Testcontainers, Docker Compose.
+Technologies: ASP.NET Core Web API, C#, EF Core, PostgreSQL, Npgsql, CsvHelper, FluentValidation, Serilog, Swagger, `BackgroundService`, xUnit, Testcontainers, Docker Compose.
 
-MediatR, Hangfire, RabbitMQ, Redis ve SignalR kullanılmaz. Kuyruk `import_jobs` tablosudur. Worker, API ile aynı süreçtedir.
+MediatR, Hangfire, RabbitMQ, Redis, and SignalR are not used. The queue is the `import_jobs` table. The worker runs in the same process as the API.
 
-## 1. Katmanlar
+## 1. Layers
 
 ```mermaid
 flowchart LR
@@ -22,14 +22,14 @@ flowchart LR
   infra --> domain
 ```
 
-- **Domain:** `Customer`, `ImportJob`, `ImportError`, durumlar, hata kodları, durum geçişleri ve duplicate kazanan fonksiyonu. EF, CSV ve HTTP bilmez. Kazanan seçimi burada saf fonksiyon olarak durur. Böylece 5.000 satırlık bir batch veritabanı olmadan test edilir.
-- **Application:** yükleme, iptal, retry, müşteri sorguları, raporlar ve dosya temizliği use-case’leri. `IImportJobStore`, `ICustomerBulkWriter`, `IImportFileStore`, `ICsvRecordStream` arayüzleri. FluentValidation satır kuralları bu katmandadır.
-- **Infrastructure:** EF Core eşlemesi ve migration, Npgsql binary COPY, `FOR UPDATE SKIP LOCKED`, diskteki dosya, `BackgroundService`, temizlik taraması.
-- **Api:** controller, Swagger, Serilog, gövde boyutu limiti, DI.
+- **Domain:** `Customer`, `ImportJob`, `ImportError`, statuses, error codes, state transitions, and the duplicate-winner function. It knows nothing about EF, CSV, or HTTP. Winner selection lives here as a pure function, so a 5,000-row batch can be tested without a database.
+- **Application:** the use cases for upload, cancel, retry, customer queries, reports, and file cleanup. The `IImportJobStore`, `ICustomerBulkWriter`, `IImportFileStore`, and `ICsvRecordStream` interfaces. FluentValidation row rules live in this layer.
+- **Infrastructure:** EF Core mapping and migrations, Npgsql binary COPY, `FOR UPDATE SKIP LOCKED`, files on disk, `BackgroundService`, the cleanup scanner.
+- **Api:** controllers, Swagger, Serilog, request body size limit, DI.
 
-EF Core job oluşturma, listeleme, müşteri sorguları, hata sayfalama ve migration içindir. Claim, COPY, merge ve batch commit ham Npgsql kullanır. Change tracker 1 milyon satırda hem bellek hem hız için uygun değildir. COPY ve `SKIP LOCKED` EF’nin yazma API’sine bırakılmaz.
+EF Core is used for job creation, listing, customer queries, error pagination, and migrations. Claim, COPY, merge, and batch commit use raw Npgsql. The change tracker is unsuitable at 1 million rows, both for memory and for speed. COPY and `SKIP LOCKED` are not left to EF's write API.
 
-## 2. Solution düzeni
+## 2. Solution layout
 
 ```
 YuiImport.sln
@@ -44,28 +44,28 @@ Dockerfile
 docker-compose.yml
 ```
 
-Domain başka projeye bakmaz. Application yalnızca Domain’e bakar. Infrastructure, Application ve Domain’e bakar. Api, Application ve Infrastructure’a bakar.
+Domain references no other project. Application references only Domain. Infrastructure references Application and Domain. Api references Application and Infrastructure.
 
-## 3. Varsayımlar
+## 3. Assumptions
 
-Brifte açık olmayan kurallar:
+Rules the brief does not state explicitly:
 
-- Kabul edilen müşteri hem `NationalId` hem `CustomerId` ile tektir. Alanlardan biri dolu bir müşteriyle çakışırsa satır duplicate’tir.
-- Aynı dosyada kazanan, aşağıdaki açgözlü algoritmayla belirlenir. Daha küçük kayıt numarası, her iki anahtarı da hâlâ boşsa kazanır. Kaybeden satır anahtar tutmaz.
-- `NationalId` 11 haneli rakam dizisidir ve string saklanır. Baştaki sıfır korunur. TC kimlik checksum’u uygulanmaz.
-- `Phone` ve `Email` tekillik anahtarı değildir. `Phone` string saklanır.
-- Kimlik doğrulama bu aşamada yoktur.
-- Arayüz bu aşamada yoktur.
+- An accepted customer is unique by both `NationalId` and `CustomerId`. If a row collides with a customer that already holds either field, the row is a duplicate.
+- Within the same file, the winner is determined by the greedy algorithm below. The row with the smaller record number wins if both of its keys are still free. A losing row holds no keys.
+- `NationalId` is a string of 11 digits and is stored as a string. Leading zeros are preserved. The Turkish national ID checksum is not applied.
+- `Phone` and `Email` are not uniqueness keys. `Phone` is stored as a string.
+- There is no authentication at this stage.
+- There is no UI at this stage.
 
-Bu dört maddenin ilk ikisi şema ve hata kodunu değiştirir. İncelemede daraltılırsa algoritmanın dış kabuğu aynı kalır, unique index ve çakışma alanı azalır.
+The first two of these four items change the schema and the error codes. If they are narrowed during review, the outer shell of the algorithm stays the same, and only the unique indexes and the conflict fields shrink.
 
-## 4. Tablolar
+## 4. Tables
 
-Kalıcı tablolar: `customers`, `import_jobs`, `import_errors`. Batch’lik ara veri kalıcı tabloda tutulmaz.
+Persistent tables: `customers`, `import_jobs`, `import_errors`. Per-batch intermediate data is not kept in a persistent table.
 
 ### customers
 
-- `id bigint` identity, birincil anahtar
+- `id bigint` identity, primary key
 - `customer_id varchar(64)` NOT NULL, unique
 - `first_name varchar(100)` NOT NULL
 - `last_name varchar(100)` NOT NULL
@@ -74,54 +74,54 @@ Kalıcı tablolar: `customers`, `import_jobs`, `import_errors`. Batch’lik ara 
 - `phone varchar(20)` NOT NULL
 - `birth_date date` NOT NULL
 - `created_date timestamptz` NOT NULL
-- `import_job_id uuid` NOT NULL, `import_jobs` referansı
+- `import_job_id uuid` NOT NULL, references `import_jobs`
 - `source_record_number int` NOT NULL
 - `imported_at timestamptz` NOT NULL
 
-`source_record_number`, bu müşteriyi yazan CSV kaydıdır. Aynı dosyanın sonraki batch’i çakışınca “veritabanında vardı” ile “bu dosyanın önceki kaydıydı” ayrımı `import_job_id` ile yapılır. Çakışan dosya içi kaydın numarası da bu sütundan okunur. Ayrı bir “görülen anahtarlar” tablosu açılmaz. 1 milyon anahtarı bellekte tutmamak için kaynak zaten bu tablodur.
+`source_record_number` is the CSV record that wrote this customer. When a later batch of the same file collides, the distinction between "it was already in the database" and "it was an earlier record of this file" is made via `import_job_id`. The record number of the colliding in-file record is also read from this column. No separate "seen keys" table is created. To avoid holding 1 million keys in memory, this table is already the source.
 
-Indexler:
+Indexes:
 
-- `customer_id` ve `national_id` unique indexleri duplicate’in son kapısıdır.
-- `import_job_id` indexi, bir dosyadan gelen müşterileri listelemek içindir.
+- The `customer_id` and `national_id` unique indexes are the last gate against duplicates.
+- The `import_job_id` index is for listing the customers that came from one file.
 
-E-posta ve telefon için index yoktur. Liste filtreleri de bu iki alanı kullanmaz. Yazma yoluna, brifin istemediği bir tekillik için index eklenmez.
+There are no indexes for email and phone. The list filters do not use these two fields either. No index is added to the write path for a uniqueness the brief does not ask for.
 
 ### import_jobs
 
-- `id uuid` birincil anahtar
-- `original_file_name text` — yalnızca gösterim, yolu belirlemez
+- `id uuid` primary key
+- `original_file_name text` — display only, does not determine the path
 - `stored_file_name text` — `{jobId}.csv`
 - `idempotency_key varchar(128)` NULL, unique
-- `content_sha256 char(64)` NOT NULL — yüklenen dosyanın ham baytlarının SHA-256 değeri
+- `content_sha256 char(64)` NOT NULL — SHA-256 of the raw bytes of the uploaded file
 - `status varchar(32)`
-- `processed_records`, `success_count`, `error_count`, `last_processed_record` bigint, varsayılan 0
-- `total_records` bigint NULL — dosya bitince yazılır
+- `processed_records`, `success_count`, `error_count`, `last_processed_record` bigint, default 0
+- `total_records` bigint NULL — written when the file ends
 - `batch_size int`
 - `created_at`, `started_at`, `completed_at`
 - `locked_by text` NULL
-- `fencing_token bigint` NOT NULL, varsayılan 0
+- `fencing_token bigint` NOT NULL, default 0
 - `lease_until timestamptz` NULL
-- `attempt_count int` NOT NULL, varsayılan 0
-- `cancel_requested boolean` NOT NULL, varsayılan false
+- `attempt_count int` NOT NULL, default 0
+- `cancel_requested boolean` NOT NULL, default false
 - `failure_code varchar(64)` NULL
 - `failure_reason text` NULL
-- `retryable boolean` NOT NULL, varsayılan false
+- `retryable boolean` NOT NULL, default false
 - `next_retry_at timestamptz` NULL
 - `file_deleted_at timestamptz` NULL
 
-Indexler:
+Indexes:
 
-- Claim için kısmi index: `(created_at)` WHERE `status IN ('Pending','Processing')`
-- Rapor için `(created_at)`
-- Otomatik yeniden deneme için kısmi index: `(next_retry_at)` WHERE `status = 'Failed' AND retryable = true`
+- Partial index for claim: `(created_at)` WHERE `status IN ('Pending','Processing')`
+- `(created_at)` for reports
+- Partial index for automatic retry: `(next_retry_at)` WHERE `status = 'Failed' AND retryable = true`
 
-`fencing_token` yalnızca job her alındığında bir artar. Heartbeat ve başarılı batch bu sayacı artırmaz. Eski worker’ın elindeki token, devralmadan sonra geçersiz kalır.
+`fencing_token` is incremented by one only each time the job is claimed. Heartbeats and successful batches do not increment this counter. The token held by an old worker becomes invalid after takeover.
 
 ### import_errors
 
-- `id bigint` identity, birincil anahtar
-- `import_job_id uuid` NOT NULL, job silinirse cascade
+- `id bigint` identity, primary key
+- `import_job_id uuid` NOT NULL, cascade if the job is deleted
 - `record_number int` NULL
 - `line_number int` NULL
 - `error_code varchar(64)` NOT NULL
@@ -133,200 +133,201 @@ Indexler:
 
 Index: `(import_job_id, record_number)`.
 
-Bir CSV kaydı için tek hata satırı yazılır. Birden fazla alan veya birden fazla çakışma `details` içindedir. 1 milyon hatalı kayıtta satır başına çoklu insert tabloyu gereksiz büyütür.
+A single error row is written per CSV record. Multiple fields or multiple conflicts are placed in `details`. With 1 million bad records, multiple inserts per row would grow the table unnecessarily.
 
-`details` çakışma öğesi: `code`, `field`, `origin` (`in_file` veya `database`), varsa `conflictingRecordNumber`, varsa `conflictingJobId`.
+A `details` conflict item holds: `code`, `field`, `origin` (`in_file` or `database`), `conflictingRecordNumber` if any, and `conflictingJobId` if any.
 
-CSV içeriği `bytea` olarak yazılmaz. Dosya diskte durur.
+CSV content is not written as `bytea`. The file stays on disk.
 
-## 5. Kayıt numarası ve fiziksel satır
+## 5. Record number and physical line
 
-İki numara bilinçli olarak ayrıdır.
+The two numbers are deliberately separate.
 
-- **Fiziksel satır (`line_number`):** dosyadaki yeni satır sayacı, 1 tabanlıdır. Başlık satırı 1’dir.
-- **CSV kaydı (`record_number`):** CsvHelper’ın mantıksal kaydıdır. Başlık kayıt 1’dir. İlk müşteri kayıt 2’dir. Tırnak içindeki alan yeni satır içeriyorsa bir kayıt birden fazla fiziksel satıra yayılır.
+- **Physical line (`line_number`):** the newline counter in the file, 1-based. The header row is 1.
+- **CSV record (`record_number`):** CsvHelper's logical record. The header is record 1. The first customer is record 2. If a quoted field contains a newline, one record spans multiple physical lines.
 
-Duplicate sırası, resume ve hata raporu **kayıt numarasını** kullanır. Fiziksel satıra göre atlamak, çok satırlı alanda bir sonraki müşteriyi yarım kayıttan başlatır. Resume, dosyayı baştan stream edip `last_processed_record` kadar **kaydı** atlar. Bayt ofsetine zıplanmaz. CSV’de kayıt hizalı bir seek yoktur.
+Duplicate ordering, resume, and the error report use the **record number**. Skipping by physical line would start the next customer in the middle of a record when a field spans multiple lines. Resume streams the file from the beginning and skips `last_processed_record` **records**. It does not jump to a byte offset. There is no record-aligned seek in CSV.
 
-Ayrıştırılamayan ve okuyucunun bir sonraki kayda geçemediği bozulmada `record_number` boş kalabilir, `line_number` dolu yazılır, kod `MALFORMED_ROW` olur. Okuyucu yeniden senkron olamıyorsa job `CSV_UNRECOVERABLE` ile kalıcı Failed olur. Aynı yerden tekrar denemek döngüye girer. Bu hata yeniden denenebilir değildir.
+When a corruption cannot be parsed and the reader cannot advance to the next record, `record_number` may stay empty, `line_number` is written, and the code is `MALFORMED_ROW`. If the reader cannot resynchronize, the job ends as permanently Failed with `CSV_UNRECOVERABLE`. Retrying from the same place would loop. This error is not retryable.
 
-`last_processed_record`, başarıyla sonuçlandırılmış son veri kaydıdır. Sonuç, kabul veya satır hatası olabilir. Sayaç, müşteri insert’i ve hata insert’i ile aynı transaction’da ilerler.
+`last_processed_record` is the last data record that was successfully resolved. The result may be an acceptance or a row error. The counter advances in the same transaction as the customer insert and the error insert.
 
-## 6. Job yaşam döngüsü
+## 6. Job lifecycle
 
 ```mermaid
 stateDiagram-v2
   [*] --> Pending
   Pending --> Processing: claim
-  Processing --> Completed: dosyaBitti ve errorCountSifir
-  Processing --> PartiallyCompleted: dosyaBitti ve errorCountBuyukSifir
-  Processing --> Failed: kaliciDosyaVeyaBaslikHatasi
-  Processing --> Failed: denemeHakkiBitenGeciciHata
-  Processing --> Failed: iptal ve hicBatchYok
-  Processing --> PartiallyCompleted: iptal ve enAzBirBatchCommit
-  Failed --> Pending: yalnizcaRetryableVeHakVarsa
+  Processing --> Completed: error_count=0 and duplicate_count=0
+  Processing --> PartiallyCompleted: error_count>0 or duplicate_count>0
+  Processing --> Failed: permanentFileOrHeaderError
+  Processing --> Failed: transientErrorWithAttemptsExhausted
+  Processing --> Failed: cancelledWithNoBatch
+  Processing --> PartiallyCompleted: cancelledWithAtLeastOneBatchCommitted
+  Failed --> Pending: onlyIfRetryableAndAttemptsRemain
 ```
 
-- **Completed:** dosya sonuna kadar okundu ve `error_count = 0`. Yalnızca başlık varsa da Completed’dır. Sayaçlar sıfırdır.
-- **PartiallyCompleted:** dosya sonuna kadar okundu ve en az bir satır hatası vardır. Hiç kayıt kabul edilmese de sonuç budur. Doğrulama ve duplicate, sistem arızası değildir.
-- **Failed:** başlık uyuşmazlığı, kayıp dosya, onarılamaz CSV, deneme hakkı biten geçici hata, veya hiç batch commit edilmeden iptal.
-- Lease’i dolmuş `Processing` iş, status değiştirilmeden yeniden alınabilir. `last_processed_record` ve sayaçlar korunur. Token ve `attempt_count` claim sırasında bir artar.
-- Geçici DB/IO hataları `retryable = true` ve `next_retry_at` ile Failed olur. Worker, zamanı gelen retry işini doğrudan claim eder. Bekleme süresi `RetryCooldownSeconds` tabanlı üstel geri çekilme uygular. Deneme hakkı bittiğinde retry kapatılır. Kalıcı hatalar retry edilmez.
-- Lease süresi dolan işin `attempt_count` değeri üst sınıra ulaşmışsa yeni worker'a verilmez; `MAX_ATTEMPTS_EXCEEDED` ile kalıcı Failed yapılır.
-- Worker, `HeartbeatSeconds` aralığında ayrı bir DI scope üzerinden lease yeniler. Yenileme başarısızsa mevcut işleme iptal edilir; fencing token eski worker'ın durum yazmasını engeller.
+- **Completed:** the file was read to the end and `error_count = 0`, `duplicate_count = 0`. A file with only a header is also Completed. The counters are zero.
+- **Counters:** `success_count` shows records added to the database, `error_count` shows validation errors, and `duplicate_count` shows duplicate records. Duplicate rows continue to be listed in the error detail API; however, in the summary counters they are kept separate from validation errors.
+- **PartiallyCompleted:** the file was read to the end and there is at least one row error. This is the result even if no record was accepted. Validation and duplicates are not system failures.
+- **Failed:** header mismatch, missing file, unrecoverable CSV, a transient error whose attempts are exhausted, or cancellation before any batch was committed.
+- A `Processing` job whose lease has expired can be reclaimed without changing its status. `last_processed_record` and the counters are preserved. The token and `attempt_count` are incremented by one at claim time.
+- Transient DB/IO errors produce Failed with `retryable = true` and `next_retry_at`. The worker directly claims a retry job whose time has come. The wait applies exponential backoff based on `RetryCooldownSeconds`. When attempts run out, retry is turned off. Permanent errors are not retried.
+- A job whose lease has expired and whose `attempt_count` has reached the upper limit is not given to a new worker; it is made permanently Failed with `MAX_ATTEMPTS_EXCEEDED`.
+- The worker renews the lease every `HeartbeatSeconds` through a separate DI scope. If the renewal fails, the current processing is cancelled; the fencing token prevents the old worker from writing status.
 
-İptal listede ayrı bir status değildir. Commit edilmiş batch varsa PartiallyCompleted, yoksa Failed yazılır. `failure_code = CANCELLED`, `retryable = false`.
+Cancellation is not a separate status in the list. If a batch has been committed, PartiallyCompleted is written; otherwise Failed. `failure_code = CANCELLED`, `retryable = false`.
 
-## 7. CSV okuma
+## 7. CSV reading
 
-1. İstek gövdesi diske akıtılır. Tüm dosya `byte[]` yapılmaz.
-2. Dosya kalıcı adına geçtikten sonra job `Pending` yazılır. Ayrıntı 12. bölümde.
-3. Worker dosyayı UTF-8 açar. BOM kabul edilir.
-4. Başlıklar `Customer ID`, `First Name`, `Last Name`, `National ID`, `Email`, `Phone`, `Birth Date`, `Created Date` alanlarını karşılamalıdır. Büyük/küçük harf ve boşluk/noktalama farkları normalize edilir; eksik veya normalize edilmiş mükerrer başlık reddedilir.
-5. Kayıtlar lazy okunur. Tüm dosya listeye alınmaz.
-6. Alanlar trim edilir. `NationalId` ve `Phone` sayıya çevrilmez.
-7. `Birth Date` kesin `yyyy-MM-dd`; `Created Date` saat dilimi içeren ISO-8601 timestamp olmalıdır. `BirthDate` takvim günüdür. `CreatedDate` `timestamptz` olarak saklanır.
+1. The request body is streamed to disk. The whole file is never made into a `byte[]`.
+2. After the file moves to its permanent name, the job is written as `Pending`. Details in section 12.
+3. The worker opens the file as UTF-8. A BOM is accepted.
+4. The headers must cover the fields `Customer ID`, `First Name`, `Last Name`, `National ID`, `Email`, `Phone`, `Birth Date`, `Created Date`. Case and whitespace/punctuation differences are normalized; missing headers or headers that become duplicates after normalization are rejected.
+5. Records are read lazily. The whole file is never put into a list.
+6. Fields are trimmed. `NationalId` and `Phone` are not converted to numbers.
+7. `Birth Date` must be strictly `yyyy-MM-dd`; `Created Date` must be an ISO-8601 timestamp that includes a time zone. `BirthDate` is a calendar day. `CreatedDate` is stored as `timestamptz`.
 
-Sıra: ayrıştırma, FluentValidation, duplicate. Geçersiz satır duplicate adayına girmez.
+Order: parsing, FluentValidation, duplicate. An invalid row does not become a duplicate candidate.
 
-Satır hata kodları: `MALFORMED_ROW`, `VALIDATION_FAILED`, `DUPLICATE_IN_FILE`, `DUPLICATE_IN_DATABASE`.
+Row error codes: `MALFORMED_ROW`, `VALIDATION_FAILED`, `DUPLICATE_IN_FILE`, `DUPLICATE_IN_DATABASE`.
 
-Job hata kodları: `INVALID_HEADER`, `FILE_MISSING`, `CSV_UNRECOVERABLE`, `TRANSIENT_DATABASE`, `TRANSIENT_IO`, `CANCELLED`.
+Job error codes: `INVALID_HEADER`, `FILE_MISSING`, `CSV_UNRECOVERABLE`, `TRANSIENT_DATABASE`, `TRANSIENT_IO`, `CANCELLED`.
 
-Doğrulama: zorunlu alan, uzunluk, e-posta biçimi, T.C. kimlik numarasının 11 hane/ilk hane/checksum kuralları, `Phone` için trim sonrası isteğe bağlı tek `+` ve 10–15 rakam. Gelecek doğum tarihi ve desteklenmeyen tarih biçimleri reddedilir. Birden fazla alan hatası tek satırda `VALIDATION_FAILED` olur, ayrıntı `details` içindedir. Mantıksal kayıt numaralandırmasında başlık 1, ilk veri kaydı 2'dir; fiziksel satır numarası ayrıca taşınır.
+Validation: required fields, length, email format, the 11-digit/first-digit/checksum rules of the Turkish national ID number, and for `Phone` an optional single `+` after trimming followed by 10–15 digits. Future birth dates and unsupported date formats are rejected. Errors in multiple fields become a single `VALIDATION_FAILED` row, with the details in `details`. In logical record numbering, the header is 1 and the first data record is 2; the physical line number is carried separately.
 
-Yüzde için ikinci tam okuma yapılmaz. Yaklaşık ilerleme okunan bayt / dosya boyutudur. Kesin olan sayaçlar `processed_records`, `success_count` ve `error_count` değerleridir. `total_records` dosya bitince yazılır.
+No second full read is made for the percentage. Approximate progress is bytes read / file size. The exact counters are `processed_records`, `success_count`, and `error_count`. `total_records` is written when the file ends.
 
-## 8. Batch ve bellek
+## 8. Batch and memory
 
-Varsayılan batch **5000** kayıttır (`Import:BatchSize`). Eşzamanlı job sayısı varsayılan **2** (`Import:MaxConcurrentJobs`).
+The default batch is **5000** records (`Import:BatchSize`). The default number of concurrent jobs is **2** (`Import:MaxConcurrentJobs`).
 
-Bir batch’te tutulan bellek o batch ile sınırlıdır. Tüm dosyanın kimlik kümesi tutulmaz. Önceki batch’lerde kabul edilen anahtarlar `customers` içindedir. Sonraki batch yalnızca kendi anahtarlarını sorgular.
+The memory held in one batch is bounded by that batch. The identity set of the whole file is not kept. Keys accepted in earlier batches are in `customers`. The next batch queries only its own keys.
 
-Sıcak yol:
+Hot path:
 
-1. En fazla 5.000 kayıt oku.
-2. Doğrulama hatalarını bellekteki hata listesine ayır.
-3. Kalan anahtarlar için `customers` sorgusu çalıştır: `national_id = ANY(...) OR customer_id = ANY(...)`. Dönen satırda `import_job_id` ve `source_record_number` vardır.
-4. Açgözlü kazanan fonksiyonunu çalıştır.
-5. Transaction aç. Job satırını fencing token ile kilitle. Sahip değilsen hiçbir yazma yapma.
-6. Kazananları, job bağlantısında açık duran temp tabloya binary COPY ile yaz.
+1. Read at most 5,000 records.
+2. Separate validation errors into the in-memory error list.
+3. Run a `customers` query for the remaining keys: `national_id = ANY(...) OR customer_id = ANY(...)`. The returned rows carry `import_job_id` and `source_record_number`.
+4. Run the greedy winner function.
+5. Open a transaction. Lock the job row with the fencing token. If you are not the owner, perform no writes.
+6. Write the winners with binary COPY into a temp table that stays open on the job connection.
 7. `INSERT INTO customers ... ON CONFLICT DO NOTHING RETURNING`.
-8. Yarış nedeniyle dönmeyen kazananları aynı transaction içinde tekrar oku ve hata olarak sınıfla.
-9. Hataları `import_errors` tablosuna yaz.
-10. Sayaçları ve `lease_until` değerini aynı transaction’da, token hâlâ bizdeyse güncelle.
-11. Koşul tutmazsa rollback. Tutarsa commit.
+8. Re-read the winners that did not return because of a race, within the same transaction, and classify them as errors.
+9. Write the errors to the `import_errors` table.
+10. Update the counters and `lease_until` in the same transaction, provided the token is still ours.
+11. If the condition does not hold, roll back. If it holds, commit.
 
-Dosya boyunca tek transaction açılmaz. 1 milyon satırlık tek transaction çöküşte tüm işi geri alır ve WAL’ı şişirir. Satır başına transaction da bu hacimde çok yavaştır.
+No single transaction is opened for the whole file. A single transaction of 1 million rows would roll back all the work on a crash and bloat the WAL. A transaction per row is also too slow at this volume.
 
-Temp tablo kazanan seçmez. Seçim 4. adımda bitmiştir. Temp tablo, unique ihlalinin binary COPY’yi tüm batch için düşürmemesi içindir. COPY doğrudan `customers` tablosuna yapılırsa tek çakışma komutun tamamını başarısız eder. `ON CONFLICT` yalnızca `INSERT` tarafında vardır. PostgreSQL tek `ON CONFLICT` hedefinde iki unique index’i ayrı ayrı adlandıramaz. Hedef belirtilmeyen `DO NOTHING` ikisini de yakalar.
+The temp table does not choose winners. Selection finished in step 4. The temp table exists so that a unique violation does not make binary COPY fail for the whole batch. If COPY is done directly into `customers`, a single conflict fails the entire command. `ON CONFLICT` exists only on the `INSERT` side. PostgreSQL cannot name two unique indexes separately in a single `ON CONFLICT` target. A `DO NOTHING` with no target catches both.
 
-Npgsql havuzu, bağlantı iade edilince temp tabloyu düşürür. Batch bağlantısı job bitene kadar havuza dönmez. Heartbeat ve claim ayrı kısa bağlantılardadır.
+The Npgsql pool drops the temp table when the connection is returned. The batch connection does not go back to the pool until the job ends. Heartbeat and claim use separate short connections.
 
-## 9. Duplicate algoritması
+## 9. Duplicate algorithm
 
-Üç kaynak karıştırılmaz.
+The three sources are not mixed.
 
-| Köken | Anlam | Kod |
+| Origin | Meaning | Code |
 | --- | --- | --- |
-| Bu batch veya bu job’ın daha önce kabul ettiği kayıt | Aynı dosya | `DUPLICATE_IN_FILE` |
-| Başka bir job’ın daha önce yazdığı müşteri | Veritabanında vardı | `DUPLICATE_IN_DATABASE` |
-| Commit anında başka bir worker’ın yeni yazdığı müşteri | Yarış | `DUPLICATE_IN_DATABASE` |
+| A record accepted earlier by this batch or this job | Same file | `DUPLICATE_IN_FILE` |
+| A customer written earlier by another job | It was already in the database | `DUPLICATE_IN_DATABASE` |
+| A customer newly written by another worker at commit time | Race | `DUPLICATE_IN_DATABASE` |
 
-Aynı dosyanın 2. batch’i, 1. batch’in yazdığı satırı “veritabanında önceden vardı” diye işaretlemez. Eşleşen `customers.import_job_id` bu job ise köken dosya içidir ve `source_record_number` rapora konur.
+The 2nd batch of the same file does not flag the rows written by the 1st batch as "already existed in the database." If the matching `customers.import_job_id` is this job, the origin is in-file and the `source_record_number` is put in the report.
 
-### Açgözlü kazanan
+### Greedy winner
 
-Girdi, kayıt numarasına göre artan geçerli satırlar ve veritabanından gelen dolu anahtarlardır. Dolu anahtarın üzerinde köken bilgisi vardır.
+The input is the valid rows in ascending record number order and the occupied keys that came from the database. Each occupied key carries origin information.
 
-Her satır için, sırayla:
+For each row, in order:
 
-1. `NationalId` dolu kümedeyse çakışma ekle.
-2. `CustomerId` dolu kümedeyse çakışma ekle.
-3. Çakışma yoksa satır kazanır. İki anahtar da bu kaydın numarası ve bu job ile kümeye girer.
-4. Çakışma varsa satır kaybeder. Anahtarları kümeye girmez.
+1. If `NationalId` is in the occupied set, add a conflict.
+2. If `CustomerId` is in the occupied set, add a conflict.
+3. If there is no conflict, the row wins. Both keys enter the set with this record's number and this job.
+4. If there is a conflict, the row loses. Its keys do not enter the set.
 
-Kaybedenin anahtar tutmaması deterministik sonucu değiştiren kuraldır. Aksi halde kaybeden bir `CustomerId`, onunla aslında çakışmayan sonraki bir `NationalId` çiftini de düşürür.
+The losing row not holding keys is the rule that makes the result deterministic. Otherwise a losing `CustomerId` would also drop a later `NationalId` pair that does not actually conflict with it.
 
-Örnek, aynı batch:
+Example, same batch:
 
-- Kayıt 10: `A / X` kazanır. `A` ve `X` dolar.
-- Kayıt 20: `A / Y` kaybeder. Yalnızca `A` çakışır. `Y` dolmaz.
-- Kayıt 30: `B / Y` kazanır. İki anahtar da boştur.
+- Record 10: `A / X` wins. `A` and `X` become occupied.
+- Record 20: `A / Y` loses. Only `A` conflicts. `Y` does not become occupied.
+- Record 30: `B / Y` wins. Both keys are free.
 
-Çift `MIN(record_number)` penceresi kayıt 30’u düşürürdü. `Y` için ilk görülen kayıt 20 olduğu için “her iki anahtarın da ilk satırı ol” şartı tutmaz. O kural kullanılmaz. Kazananı SQL penceresi ikinci kez seçmez. Aksi halde iki algoritma aynı batch’te farklı kazanan üretir.
+A double `MIN(record_number)` window would have dropped record 30. Because the first record seen for `Y` is 20, the condition "be the first row of both keys" does not hold. That rule is not used. The SQL window does not select the winner a second time. Otherwise two algorithms would produce different winners in the same batch.
 
-İkinci örnek, veritabanında `A` başka bir job’da kayıtlı:
+Second example, `A` is registered in another job in the database:
 
-- Kayıt 10: `A / X` kaybeder, kod `DUPLICATE_IN_DATABASE`, alan `NationalId`. `X` dolmaz.
-- Kayıt 20: `C / X` kazanır.
+- Record 10: `A / X` loses, code `DUPLICATE_IN_DATABASE`, field `NationalId`. `X` does not become occupied.
+- Record 20: `C / X` wins.
 
-Üçüncü örnek, bu job’ın önceki batch’i `A / X` yazmış, veritabanında başka job’dan `Y` var:
+Third example, this job's earlier batch wrote `A / X`, and `Y` exists in the database from another job:
 
-- Kayıt 90: `A / Y`
-- Ayrıntıda iki çakışma vardır: `NationalId` dosya içi (önceki kayıt numarasıyla), `CustomerId` veritabanı.
-- Birincil kod `DUPLICATE_IN_FILE` olur.
+- Record 90: `A / Y`
+- The detail has two conflicts: `NationalId` in-file (with the earlier record number), `CustomerId` database.
+- The primary code is `DUPLICATE_IN_FILE`.
 
-Birincil kod, dosya içi çakışma varsa odur. İki köken birden varsa veritabanı çakışması `details` içinde durur, kaybolmaz. Dosya içi köken, bu import’un kendi verisindeki tekrarı gösterdiği için birincil seçilir. Operatör raporda her iki kökeni de görür.
+The primary code is the in-file one if an in-file conflict exists. If both origins are present, the database conflict stays in `details`; it is not lost. The in-file origin is chosen as primary because it shows repetition within this import's own data. The operator sees both origins in the report.
 
-Dördüncü örnek, iki kazananla çapraz çakışma:
+Fourth example, cross-conflict with two winners:
 
-- Kayıt 10: `A / X` kazanır.
-- Kayıt 20: `B / Y` kazanır.
-- Kayıt 30: `A / Y` kaybeder. `details` iki `DUPLICATE_IN_FILE` içerir. `field` sırasıyla `NationalId` ve `CustomerId` olur. Birincil `field_name`, kayıt numarası küçük olan kazananın alanıdır. Burada `NationalId`.
+- Record 10: `A / X` wins.
+- Record 20: `B / Y` wins.
+- Record 30: `A / Y` loses. `details` contains two `DUPLICATE_IN_FILE` items. The `field` values are `NationalId` and `CustomerId` respectively. The primary `field_name` is the field of the winner with the smaller record number. Here, `NationalId`.
 
-Fonksiyon aynı girdide her zaman aynı kazanan kümesini üretir. Sıra kayıt numarasıdır. Eşit kayıt numarası yoktur. Okuyucu numarayı art arda verir.
+The function always produces the same winner set for the same input. The order is the record number. There is no equal record number. The reader yields numbers consecutively.
 
-### Batch’ler arası dosya içi duplicate
+### In-file duplicate across batches
 
-Batch 1 kayıt 2’yi yazdıktan sonra commit olur: `import_job_id = J`, `source_record_number = 2`, `national_id = A`.
+Batch 1 commits after writing record 2: `import_job_id = J`, `source_record_number = 2`, `national_id = A`.
 
-Batch 2 kayıt 5002, yine `A`:
+Batch 2 record 5002, again `A`:
 
-- Sorgu bu müşteriyi getirir.
-- `import_job_id` bu job olduğu için kod `DUPLICATE_IN_FILE` olur.
-- `conflictingRecordNumber = 2` yazılır.
-- Kayıt 5002 insert edilmez.
+- The query returns this customer.
+- Because `import_job_id` is this job, the code is `DUPLICATE_IN_FILE`.
+- `conflictingRecordNumber = 2` is written.
+- Record 5002 is not inserted.
 
-Restart sonrası bellek kümesi boştur. Kayıt 2 zaten commit edildiği için aynı sorgu aynı sınıflandırmayı üretir. Sonuç restart’a bağlı değildir.
+After a restart, the in-memory set is empty. Because record 2 is already committed, the same query yields the same classification. The result does not depend on the restart.
 
-### Önceden veritabanında olan duplicate
+### Duplicate that was already in the database
 
-Eşleşen satırın `import_job_id` değeri bu job değilse kod `DUPLICATE_IN_DATABASE` olur. `conflictingJobId` yazılır. Karşı tarafın `source_record_number` değeri başka dosyaya aittir. Bu dosyanın kayıt numarası gibi gösterilmez.
+If the matching row's `import_job_id` is not this job, the code is `DUPLICATE_IN_DATABASE`. `conflictingJobId` is written. The other side's `source_record_number` belongs to another file. It is not shown as if it were a record number of this file.
 
-### İki kimlik kümesi birbirine karışmaz
+### The two identity sets do not mix
 
-`NationalId` ve `CustomerId` ayrı sözlüklerdir. Karşılaştırma ordinal ve büyük/küçük harf duyarlıdır. Bir kümedeki metin diğer kümede aranmaz.
+`NationalId` and `CustomerId` are separate dictionaries. Comparison is ordinal and case-sensitive. Text in one set is not looked up in the other.
 
-Bu yüzden `NationalId = "X"` ile `CustomerId = "X"` çakışma değildir. Aynı batch’te `(NationalId=X, CustomerId=1)` ve `(NationalId=1, CustomerId=X)` ikisi de kazanabilir. Tek bir satırda iki alanın değeri aynı olsa bile satır kendisiyle çakışmaz.
+So `NationalId = "X"` and `CustomerId = "X"` do not conflict. In the same batch, `(NationalId=X, CustomerId=1)` and `(NationalId=1, CustomerId=X)` can both win. Even if both fields of a single row have the same value, the row does not conflict with itself.
 
-### Ön sorgu ile yazma arasındaki yarış
+### Race between the pre-query and the write
 
-Ön sorgu, transaction dışında çalışırsa bayat bir görüntü verir. Bu görüntü eleme kaynağı değildir. Kayıtları kalıcı olarak düşüren plan, yazma transaction’ının içinde, her denemede yeniden okunan dolu anahtarlarla kurulur.
+If the pre-query runs outside the transaction, it gives a stale view. This view is not the source of elimination. The plan that permanently drops records is built inside the write transaction, with occupied keys re-read on every attempt.
 
-`A/X` ve `B/X` örneği:
+The `A/X` and `B/X` example:
 
-- Job 1 batch’i: kayıt 10 `A/X`, kayıt 20 `B/X`.
-- Transaction dışındaki ön sorgu ikisini de boş görür. Açgözlü plan kayıt 10’u kazanan yapar ve `X`’i tutar. Kayıt 20’yi dosya içi duplicate sayar.
-- Bu plan uygulanmaz. Yazma transaction’ında, insert’ten hemen önce başka bir job `NationalId=A`, `CustomerId=Q` satırını commit etmiştir.
-- İlk insert denemesi kayıt 10’u `ON CONFLICT DO NOTHING` ile yazamaz.
-- Kayıt 10’un tuttuğu `X` serbest bırakılır. Kayıt 20, bayat plan yüzünden elenmiş sayılmaz.
-- Aynı transaction anahtarları yeniden okur. `A` başka job’dadır, `X` boştur.
-- Yeni plan: kayıt 10 `DUPLICATE_IN_DATABASE` (`NationalId`). `X` dolmaz. Kayıt 20 kazanır ve yazılır.
+- Job 1 batch: record 10 `A/X`, record 20 `B/X`.
+- The pre-query outside the transaction sees both as empty. The greedy plan makes record 10 the winner and holds `X`. It counts record 20 as an in-file duplicate.
+- This plan is not applied. In the write transaction, just before the insert, another job has committed a row with `NationalId=A`, `CustomerId=Q`.
+- The first insert attempt cannot write record 10 because of `ON CONFLICT DO NOTHING`.
+- The `X` held by record 10 is released. Record 20 is not considered eliminated because of the stale plan.
+- The same transaction re-reads the keys. `A` belongs to the other job, `X` is free.
+- New plan: record 10 `DUPLICATE_IN_DATABASE` (`NationalId`). `X` does not become occupied. Record 20 wins and is written.
 
-Döngü, yazma transaction’ının içindedir. Bir turda en az bir kazanan yazılırsa tur sürer. Hiç kazanan yazılmazsa güncel planın kaybedenleri kesindir. Aynı kayıtlar yeniden kazanan görünür ve ikinci turda da hiçbiri yazılmazsa döngü kesilir. Bu kayıtlar `DUPLICATE_IN_DATABASE` olur. Çakışan satır yeniden okunamadıysa `conflictingJobId` boş kalır. Bu durum başarı sayılmaz.
+The loop is inside the write transaction. If at least one winner is written in a round, the rounds continue. If no winner is written, the losers of the current plan are final. If the same records appear as winners again and none is written in the second round either, the loop is cut. These records become `DUPLICATE_IN_DATABASE`. If the conflicting row could not be re-read, `conflictingJobId` stays empty. This case is not counted as success.
 
-Isolation `READ COMMITTED` kalır. Son kapı unique index’tir. Kazanan seçimi SQL penceresine bırakılmaz.
+Isolation stays `READ COMMITTED`. The last gate is the unique index. Winner selection is not left to a SQL window.
 
-## 10. Worker, lease ve sahiplik
+## 10. Worker, lease, and ownership
 
-Kuyruk tablodur. Bellek içi kanal kaynak değildir. Süreç açılışında `Pending` işler ve lease’i dolmuş `Processing` işler durur.
+The queue is the table. An in-memory channel is not the source. When the process starts, `Pending` jobs and `Processing` jobs with an expired lease are waiting.
 
-`locked_by` teşhistir. Yetki `fencing_token` değerindedir. Worker kimliği süreç başlangıcında `{makine}:{pid}:{guid}` olarak üretilir. Sabit bir makine adı kullanılmaz. Restart aynı adı taşısaydı, token olmadan eski sahip gibi commit edebilirdi.
+`locked_by` is for diagnostics. Authority lies in `fencing_token`. The worker identity is generated at process start as `{machine}:{pid}:{guid}`. A fixed machine name is not used. If a restart carried the same name, without the token the old owner could commit as if it were still the owner.
 
-### Alma
+### Claim
 
-Kısa transaction:
+A short transaction:
 
 ```sql
 WITH next_job AS (
@@ -349,56 +350,56 @@ WHERE j.id = next_job.id
 RETURNING j.*;
 ```
 
-`SKIP LOCKED`, satırı o an batch transaction’ında tutan worker’ı atlar. Lease dolmuş olsa bile, açık batch transaction’ı olan iş devralınamaz. O worker commit ederken hâlâ meşru sahiptir. Devralma, ancak iş iki batch arasında kilit tutmuyorken ve lease dolmuşken olur.
+`SKIP LOCKED` skips the worker that is holding the row in its batch transaction at that moment. Even if the lease has expired, a job with an open batch transaction cannot be taken over. That worker is still the legitimate owner when it commits. Takeover happens only when the job is holding no lock between two batches and the lease has expired.
 
-Varsayılan lease 120 saniye. Batch commit’i lease’i yeniler. Batch’ler arasında, ayrı bağlantıda heartbeat de yeniler: `UPDATE ... WHERE id = @id AND fencing_token = @token`. Heartbeat batch transaction’ının içinde çalışmaz. Aksi halde kendi `FOR UPDATE` kilidini bekler.
+The default lease is 120 seconds. A batch commit renews the lease. Between batches, a heartbeat on a separate connection also renews it: `UPDATE ... WHERE id = @id AND fencing_token = @token`. The heartbeat does not run inside the batch transaction. Otherwise it would wait on its own `FOR UPDATE` lock.
 
-Token heartbeat’te artmaz.
+The token does not increase on a heartbeat.
 
-### Eski worker’ın commit’i
+### Commit by an old worker
 
-Yasak olan durum: B işi devraldıktan sonra A’nın yazmayı commit etmesi.
+The forbidden case: A committing a write after B has taken over the job.
 
-Bunu kapatan sıra:
+The sequence that closes it:
 
-1. A batch transaction’ına yazmadan önce job satırını kilitler: `WHERE id = @id AND fencing_token = @token AND locked_by = @workerId AND lease_until > NOW() FOR UPDATE`.
-2. Satır yoksa A rollback yapar ve bu job’ın döngüsünden çıkar. Insert başlamaz.
-3. A bu kilidi commit’e kadar tutar. B’nin `SKIP LOCKED` ifadesi bu satırı alamaz. B, A commit etmeden sahibi olamaz.
-4. A sayaçları aynı transaction’da `fencing_token = @token` şartıyla günceller. Koşul tutmazsa tüm transaction rollback edilir. Müşteri ve hata satırları da geri alınır.
-5. A commit edince lease ileri alınmış olur. B’nin lease şartı tutmaz.
+1. Before writing into the batch transaction, A locks the job row: `WHERE id = @id AND fencing_token = @token AND locked_by = @workerId AND lease_until > NOW() FOR UPDATE`.
+2. If there is no row, A rolls back and leaves this job's loop. The insert does not start.
+3. A holds this lock until commit. B's `SKIP LOCKED` statement cannot take this row. B cannot become the owner until A commits.
+4. A updates the counters in the same transaction with the condition `fencing_token = @token`. If the condition does not hold, the entire transaction is rolled back. The customer and error rows are rolled back too.
+5. When A commits, the lease has been moved forward. B's lease condition does not hold.
 
-B, A iki batch arasındayken lease dolduğu için devralırsa token artar. A’nın bir sonraki batch’i 1. adımdaki şartı sağlayamaz. A yazmaz.
+If B takes over because the lease expired while A was between two batches, the token increases. A's next batch cannot satisfy the condition in step 1. A does not write.
 
-Ölü süreç: açık transaction PostgreSQL tarafından rollback edilir, satır kilidi kalkar. Lease dolunca başka worker aynı `last_processed_record` değerinden devam eder. Yarım batch tekrar işlenir. Unique index, o batch daha önce commit edilmediyse ikinci müşteriyi de engeller.
+Dead process: PostgreSQL rolls back the open transaction and the row lock is released. When the lease expires, another worker continues from the same `last_processed_record`. The half-finished batch is processed again. If that batch was not committed earlier, the unique index also blocks a second customer.
 
 ## 11. Retry
 
-Retry yalnızca yeniden denenebilir sistem hatalarında çalışır.
+Retry works only for retryable system errors.
 
-Yeniden denenebilir:
+Retryable:
 
-- Veritabanı bağlantı kopması, deadlock, serialization hatası, timeout (`TRANSIENT_DATABASE`)
-- Dosya dururken oluşan geçici okuma hatası (`TRANSIENT_IO`)
+- Database connection loss, deadlock, serialization error, timeout (`TRANSIENT_DATABASE`)
+- Transient read error while the file is at rest (`TRANSIENT_IO`)
 
-Yeniden denenebilir olmayan:
+Not retryable:
 
-- `VALIDATION_FAILED`, `DUPLICATE_IN_FILE`, `DUPLICATE_IN_DATABASE` — bunlar satır sonucudur, job’ı Failed yapmaz
+- `VALIDATION_FAILED`, `DUPLICATE_IN_FILE`, `DUPLICATE_IN_DATABASE` — these are row results and do not make the job Failed
 - `INVALID_HEADER`, `FILE_MISSING`, `CSV_UNRECOVERABLE`, `CANCELLED`
 
-Batch, geçici hatada kendi içinde en fazla 3 kez tekrarlanır. Bekleme 1, 2 ve 4 saniyedir. Önceki deneme rollback olduğu için tekrar ikinci insert üretmez. Bu iç denemeler `attempt_count` artırmaz.
+On a transient error, a batch is repeated within itself at most 3 times. The waits are 1, 2, and 4 seconds. Because the previous attempt was rolled back, the repetition does not produce a second insert. These inner attempts do not increase `attempt_count`.
 
-İç denemeler biterse job Failed olur: `retryable = true`, `next_retry_at = now + 60 saniye`, `attempt_count` bir artar. `last_processed_record` yerinde kalır.
+If the inner attempts run out, the job becomes Failed: `retryable = true`, `next_retry_at = now + 60 seconds`, and `attempt_count` increases by one. `last_processed_record` stays in place.
 
-`attempt_count` yalnızca job geçici sistem hatasıyla Failed yazılırken bir artar. Otomatik retry ve `POST /api/imports/{id}/retry` bu sayacı artırmaz, sıfırlamaz. `last_processed_record`, başarı ve hata sayaçları da korunur. `MaxJobAttempts` varsayılan 3’tür. Hak bitince `retryable = false` olur ve saklama süresi başlar. Hata kodu son geçici kod olarak kalır.
+`attempt_count` increases by one only when a job is written as Failed because of a transient system error. Automatic retry and `POST /api/imports/{id}/retry` neither increase nor reset this counter. `last_processed_record` and the success and error counters are also preserved. `MaxJobAttempts` defaults to 3. When the attempts run out, `retryable = false` and the retention period starts. The error code remains the last transient code.
 
-İki tetikleyici aynı geçişi kullanır: `Failed` ve `retryable` ve `attempt_count < MaxJobAttempts` ise status `Pending` olur.
+The two triggers use the same transition: if the job is `Failed`, `retryable`, and `attempt_count < MaxJobAttempts`, the status becomes `Pending`.
 
-- Otomatik tetik ayrıca `next_retry_at <= now` şartını arar. Bekleme dolmadan job’ı almaz.
-- Manuel endpoint bekleme anını beklemez. Hak ve `retryable` şartı aynıdır.
-- `retryable = false`, status Failed değil veya hak bitmişse manuel çağrı **409** döner.
-- Job zaten `Pending` ise ikinci çağrı **200** ile mevcut job’ı döner. Yeni iş açılmaz.
+- The automatic trigger additionally requires `next_retry_at <= now`. It does not take the job before the wait is over.
+- The manual endpoint does not wait for that moment. The attempts and `retryable` conditions are the same.
+- If `retryable = false`, the status is not Failed, or the attempts are exhausted, a manual call returns **409**.
+- If the job is already `Pending`, a second call returns the existing job with **200**. No new job is opened.
 
-Eşzamanlı manuel çağrılar ve manuel ile otomatik çakışması tek bir koşullu güncellemeyle çözülür:
+Concurrent manual calls and a manual call colliding with an automatic one are resolved by a single conditional update:
 
 ```sql
 UPDATE import_jobs
@@ -411,199 +412,199 @@ WHERE id = @id
 RETURNING id;
 ```
 
-Güncelleme 1 satırsa geçiş olmuştur. 0 satırsa job yeniden okunur. Status `Pending` ise çağrı mevcut kuyruk kaydını döner. Aksi halde 409. İki istekten yalnızca biri geçişi yapar.
+If the update affects 1 row, the transition happened. If 0 rows, the job is re-read. If the status is `Pending`, the call returns the existing queue record. Otherwise 409. Only one of two requests performs the transition.
 
-Satır doğrulama ve duplicate, job retry’sine girmez.
+Row validation and duplicates do not enter job retry.
 
-## 12. Dosyayı yazmak ve job oluşturmak
+## 12. Writing the file and creating the job
 
-Disk ve PostgreSQL tek transaction’a girmez. Tutarlılık sıra ve uzlaştırma iledir.
+Disk and PostgreSQL do not share a single transaction. Consistency comes from ordering and reconciliation.
 
-Sıra:
+Sequence:
 
-1. `jobId` uygulamada üretilir.
-2. Gövde `{depo}/{jobId}.csv.partial` dosyasına akıtılır, kapatılır.
-3. Aynı disk bölümünde `File.Move` ile ad `{jobId}.csv` olur. Aynı bölümde bu değiştirme atomiktir.
-4. Ancak bundan sonra `import_jobs` satırı `Pending` olarak insert edilir.
-5. Insert başarılıysa 202 döner.
-6. Insert başarısızsa kalıcı dosya silinmeye çalışılır. Silinemezse tarayıcı temizler.
+1. `jobId` is generated in the application.
+2. The body is streamed to the `{store}/{jobId}.csv.partial` file and closed.
+3. On the same disk partition, `File.Move` renames it to `{jobId}.csv`. On the same partition this replacement is atomic.
+4. Only after that, the `import_jobs` row is inserted as `Pending`.
+5. If the insert succeeds, 202 is returned.
+6. If the insert fails, an attempt is made to delete the permanent file. If it cannot be deleted, the scanner cleans it up.
 
-Job, dosyadan önce insert edilmez. Aksi halde worker henüz adı konmamış dosyayı `FILE_MISSING` sanır.
+The job is not inserted before the file. Otherwise the worker would mistake a file that has not been named yet for `FILE_MISSING`.
 
-Çökme pencereleri:
+Crash windows:
 
-- Partial yazılırken çökme: job yoktur. Partial yetimdir.
-- Taşıma bitti, insert olmadı: kalıcı dosya yetimdir, job yoktur.
-- Insert bitti, yanıt gitmedi: job ve dosya tutarlıdır. İstemci isteği tekrarlarsa ikinci job açılabilir.
+- Crash while the partial is being written: there is no job. The partial is an orphan.
+- The move completed, the insert did not: the permanent file is an orphan, there is no job.
+- The insert completed, the response was not delivered: the job and file are consistent. If the client repeats the request, a second job may be opened.
 
-Dosya diske akarken SHA-256 hesaplanır. Tüm gövde ikinci kez belleğe alınmaz. Özet `content_sha256` sütununa yazılır.
+SHA-256 is computed while the file streams to disk. The whole body is not loaded into memory a second time. The digest is written to the `content_sha256` column.
 
-`Idempotency-Key` yoksa her yükleme yeni job’dur. Başlık varsa:
+Without an `Idempotency-Key`, every upload is a new job. If the header is present:
 
-- Anahtar yok: yeni job.
-- Anahtar var ve hash aynı: mevcut job **202** ile döner. Yeni dosya saklanmaz.
-- Anahtar var ve hash farklı: **409**. Eski job ve eski dosya durur.
+- Key not found: new job.
+- Key found and the hash is the same: the existing job is returned with **202**. The new file is not stored.
+- Key found and the hash differs: **409**. The old job and the old file remain.
 
-Aynı anahtar iki istekte aynı anda gelirse ikisi de kendi dosyasını yazabilir. Insert’te unique ihlali alan istek kazanan satırın hash’ini okur. Hash aynıysa kendi dosyasını siler ve mevcut job’ı döner. Hash farklıysa kendi dosyasını siler ve 409 döner. Silme başarısız olursa yetim dosya tarayıcısı job’sız dosyayı kaldırır.
+If the same key arrives in two requests at the same time, both may write their own file. The request that gets a unique violation on insert reads the hash of the winning row. If the hash is the same, it deletes its own file and returns the existing job. If the hash differs, it deletes its own file and returns 409. If the deletion fails, the orphan file scanner removes the file that has no job.
 
-Başlangıçta ve saatte bir tarayıcı:
+At startup and every hour, the scanner:
 
-- Job’ı olmayan, 24 saatten eski `.partial` dosyalarını siler.
-- Job’ı olmayan, 1 saatten eski `{jobId}.csv` dosyalarını siler. Bir saat, sürmekte olan yüklemenin dosyasını silmemek içindir.
-- Dosyası olmayan `Pending` veya `Processing` job’ı `FILE_MISSING`, `retryable = false` yapar.
+- Deletes `.partial` files older than 24 hours that have no job.
+- Deletes `{jobId}.csv` files older than 1 hour that have no job. One hour is so that it does not delete the file of an upload still in progress.
+- Marks a `Pending` or `Processing` job whose file is missing as `FILE_MISSING`, `retryable = false`.
 
-202, yalnızca taşıma ve insert ikisi de bittikten sonra döner.
+202 is returned only after both the move and the insert are complete.
 
-## 13. Saklama ve temizleme
+## 13. Retention and cleanup
 
-Resume ve yeniden deneme dosyayı okur. Bu yüzden dosya, iş terminal ve yeniden denenemez olana kadar silinmez.
+Resume and retry read the file. For this reason the file is not deleted until the job is terminal and non-retryable.
 
-Silinebilir olma:
+Eligible for deletion:
 
-- status `Completed`, `PartiallyCompleted` veya `Failed`
+- status `Completed`, `PartiallyCompleted`, or `Failed`
 - `retryable = false`
-- `file_deleted_at` boş
+- `file_deleted_at` empty
 - `now > coalesce(completed_at, started_at) + FileRetentionDays`
 
-`FileRetentionDays` varsayılan **7** gündür. Süre, iş bittiğinde başlar. Yeniden denenebilir Failed işte süre başlamaz. Hak bitip `retryable` false olunca başlar.
+`FileRetentionDays` defaults to **7** days. The period starts when the job finishes. For a retryable Failed job the period does not start. It starts when the attempts run out and `retryable` becomes false.
 
-Silme, müşteri ve hata satırlarına dokunmaz. Dosya gittikten sonra `file_deleted_at` yazılır. İkinci replika aynı dosyayı silmeye çalışırsa silme yok sayılır. Bayrak `WHERE file_deleted_at IS NULL` ile konur.
+Deletion does not touch customer and error rows. After the file is gone, `file_deleted_at` is written. If a second replica tries to delete the same file, the deletion is ignored. The flag is set with `WHERE file_deleted_at IS NULL`.
 
-Disk baskısında tarayıcı, silinebilir dosyalar arasında en eski bitiş tarihinden başlar. Resume’a gerekli dosya bu kümeye girmez.
+Under disk pressure, the scanner starts from the oldest finish date among deletable files. A file needed for resume does not fall into this set.
 
-Depo, Docker volume üzerindedir (`data/imports`). Volume yoksa restart hem resume’u hem saklama süresini bozar.
+The store is on a Docker volume (`data/imports`). Without a volume, a restart breaks both resume and the retention period.
 
-## 14. Eşzamanlılık
+## 14. Concurrency
 
-Her job’ın kendi stream’i, kendi Npgsql bağlantısı ve kendi batch transaction’ı vardır. Birden fazla API replikası aynı tabloyu tüketebilir.
+Each job has its own stream, its own Npgsql connection, and its own batch transaction. Multiple API replicas can consume the same table.
 
-Batch transaction şunları birlikte yazar: kazanan müşteriler, hata satırları, sayaçlar, uzatılmış lease. Biri olmazsa üçü de geri alınır. “Müşteri yazıldı, sayaç yazılmadı” durumu oluşmaz.
+The batch transaction writes the following together: winning customers, error rows, counters, and the extended lease. If one fails, all three are rolled back. A "customer written, counter not written" state cannot occur.
 
-İptal bayrağı batch sınırında okunur. Açık transaction’ın ortasında rollback yapılmaz. O batch ya tamamen durur ya tamamen biter.
+The cancel flag is read at the batch boundary. A rollback is not performed in the middle of an open transaction. That batch either stops entirely or finishes entirely.
 
 ## 15. API
 
-İçe aktarma:
+Import:
 
-- `POST /api/imports` — multipart CSV. Kalıcı dosya ve Pending job sonrası **202** `{ jobId, status }`. İsteğe bağlı `Idempotency-Key`.
-- `GET /api/imports` — sayfalı liste, status ve tarih filtresi.
-- `GET /api/imports/{id}` — durum, sayaçlar, yaklaşık yüzde, `failureCode`, `retryable`, `fileDeletedAt`. Depo yolu ve `locked_by` yoktur.
+- `POST /api/imports` — multipart CSV. After the permanent file and the Pending job, **202** `{ jobId, status }`. Optional `Idempotency-Key`.
+- `GET /api/imports` — paginated list, with status and date filters.
+- `GET /api/imports/{id}` — status, counters, approximate percentage, `failureCode`, `retryable`, `fileDeletedAt`. There is no store path and no `locked_by`.
 - `POST /api/imports/{id}/cancel`
-- `POST /api/imports/{id}/retry` — yalnızca `retryable` ve hak varsa. Aksi halde 409.
+- `POST /api/imports/{id}/retry` — only if `retryable` and attempts remain. Otherwise 409.
 
-Hatalar ve rapor:
+Errors and reports:
 
-- `GET /api/imports/{id}/errors` — sayfalı, en fazla 100. `recordNumber`, `lineNumber`, kod, alan, mesaj, ayrıntı.
-- `GET /api/imports/{id}/errors/export` — hata CSV’sini yanıt akışına yazar. Tüm hatalar belleğe alınmaz. Sütunlar: `RecordNumber`, `LineNumber`, `ErrorCode`, `FieldName`, `ErrorMessage`, `CustomerId`, `NationalId`.
-- `GET /api/imports/{id}/error-summary` — kod başına adet. Polling için hafif gövde.
-- `GET /api/imports/{id}/report` — süre, kayıt/saniye, başarı, hata, dosya içi duplicate adedi, veritabanı duplicate adedi, kod dağılımı, dosyanın silinip silinmediği.
-- `GET /api/reports/imports?from&to` — aralıktaki job sayısı status’e göre, toplam başarı, toplam hata.
+- `GET /api/imports/{id}/errors` — paginated, at most 100. `recordNumber`, `lineNumber`, code, field, message, details.
+- `GET /api/imports/{id}/errors/export` — writes the error CSV to the response stream. All errors are not loaded into memory. Columns: `RecordNumber`, `LineNumber`, `ErrorCode`, `FieldName`, `ErrorMessage`, `CustomerId`, `NationalId`.
+- `GET /api/imports/{id}/error-summary` — count per code. A lightweight body for polling.
+- `GET /api/imports/{id}/report` — duration, records/second, successes, errors, in-file duplicate count, database duplicate count, code distribution, whether the file has been deleted.
+- `GET /api/reports/imports?from&to` — number of jobs in the range by status, total successes, total errors.
 
-`error-summary` polling içindir. `report` tek dosyanın kapanış özetidir. İkisi aynı sayaçları farklı ayrıntıda verir.
+`error-summary` is for polling. `report` is the closing summary of a single file. The two give the same counters in different detail.
 
-Müşteriler:
+Customers:
 
-- `GET /api/customers` — sayfalı. Filtreler: `importJobId`, `customerId`, `nationalId`. Hepsi indexlidir. E-posta ve telefon filtresi yoktur.
-- `GET /api/customers/{id}` — iç `bigint` kimlik. Alanlar, `importJobId`, `sourceRecordNumber`, `importedAt`. Ulusal kimlik URL yoluna konmaz. Erişim kaydına gereksiz yere düşmesin diye.
+- `GET /api/customers` — paginated. Filters: `importJobId`, `customerId`, `nationalId`. All are indexed. There is no email or phone filter.
+- `GET /api/customers/{id}` — internal `bigint` identity. Fields, `importJobId`, `sourceRecordNumber`, `importedAt`. The national ID is not placed in the URL path, so that it does not needlessly land in access logs.
 
-Sayfa boyutu üst sınırı 100’dür.
+The page size upper limit is 100.
 
-## 16. Hata raporu
+## 16. Error report
 
-Rapor satırı kayıt numarası, fiziksel satır, kod, alan, açıklama ve varsa iki kimliği taşır. Ham CSV satırı saklanmaz. Onarılamayan satırda mesaj 500 karakterle sınırlı ham parçayı içerebilir.
+A report row carries the record number, physical line, code, field, description, and both identities if present. The raw CSV row is not stored. For an unrepairable row, the message may contain a raw fragment limited to 500 characters.
 
-Job düzeyindeki başlık ve dosya hataları `failure_code` / `failure_reason` içindedir.
+Job-level header and file errors are in `failure_code` / `failure_reason`.
 
-Serilog her kaydı yazmaz. Job başlangıcı, her batch’in aralığı, başarı, hata, süre ve sahiplik bırakma yazılır.
+Serilog does not write every record. It writes the job start, the range of each batch, successes, errors, duration, and the release of ownership.
 
-Dışa aktarma, Excel’in formül diye okuyacağı hücreleri metin olarak bırakır. Dışa aktarılan değer `=`, `+`, `-` veya `@` ile başlıyorsa önüne tek tırnak konur. Bu, hata CSV’si spreadsheet’te açılırsa formül çalışmasın diyedir.
+The export leaves cells that Excel would read as formulas as text. If an exported value starts with `=`, `+`, `-`, or `@`, a single quote is prepended. This is so that no formula runs if the error CSV is opened in a spreadsheet.
 
-## 17. Test
+## 17. Tests
 
-Unit, Docker olmadan:
+Unit, without Docker:
 
-- Doğrulama kuralları ve baştaki sıfırın string kalması
-- Durum geçişleri, özellikle retry kapısı
-- Açgözlü fonksiyon: kaybedenin anahtar tutmaması, çapraz `CustomerId` / `NationalId`, her iki kökenin aynı satırda birleşmesi, birincil kodun dosya içi olması
-- Resume sayacının kayıt numarası olması
+- Validation rules and leading zeros staying as a string
+- State transitions, especially the retry gate
+- Greedy function: the loser not holding keys, cross `CustomerId` / `NationalId`, both origins combining in the same row, the primary code being in-file
+- The resume counter being a record number
 
 Integration, Testcontainers PostgreSQL 17:
 
-- İki claim’in farklı job alması
-- Aynı `NationalId`’nin iki kez yazılmaması
-- İkinci batch’te aynı dosyanın önceki kaydının `DUPLICATE_IN_FILE` olması
-- Eski job’daki kaydın `DUPLICATE_IN_DATABASE` olması
-- Token’ı eski worker’ın, devralma sonrası insert commit edememesi
-- Batch rollback sonrası resume’un sayacı çiftlememesi
-- Kalıcı hatada retry’nin 409 vermesi, geçici hatada Pending’e dönebilmesi
-- Küçük CSV’nin `WebApplicationFactory` ile 202 alıp terminal duruma gelmesi
-- Hata export’unun tüm listeyi belleğe toplamadan akması
+- Two claims getting different jobs
+- The same `NationalId` not being written twice
+- In the second batch, a previous record of the same file being `DUPLICATE_IN_FILE`
+- A record in an old job being `DUPLICATE_IN_DATABASE`
+- An old worker, whose token is stale, being unable to commit an insert after takeover
+- Resume not duplicating the counter after a batch rollback
+- Retry returning 409 for a permanent error, and being able to return to Pending for a transient error
+- A small CSV getting 202 through `WebApplicationFactory` and reaching a terminal state
+- The error export streaming without collecting the whole list in memory
 
-Performans testi varsayılan CI’da çalışmaz.
+The performance test does not run in the default CI.
 
 ## 18. Docker
 
-Multi-stage Dockerfile: SDK ile derleme, aspnet runtime ile çalışma. Compose’ta `postgres:17` healthcheck ve `api`. API, veritabanı sağlıklı olduktan sonra açılır. Volume’lar PostgreSQL verisi ve `data/imports` içindir. Bağlantı cümlesi ve limitler ortam değişkenindedir.
+A multi-stage Dockerfile: build with the SDK, run with the aspnet runtime. In Compose, `postgres:17` with a healthcheck and `api`. The API starts after the database is healthy. The volumes are for PostgreSQL data and `data/imports`. The connection string and limits are in environment variables.
 
-Ayrı worker imajı yoktur. İkinci bir compose servisi aynı imajı yalnızca worker rolüyle çalıştırabilir. `SKIP LOCKED` buna hazırdır.
+There is no separate worker image. A second Compose service can run the same image with only the worker role. `SKIP LOCKED` is ready for this.
 
-## 19. Performans senaryoları
+## 19. Performance scenarios
 
-Ölçülecekler: süre, kayıt/saniye, working set, sayaçlar, unique müşteri sayısı. Working set eşiği uygulama sırasında ölçülür. Bu belgede uydurma bir MB sınırı yoktur.
+To be measured: duration, records/second, working set, counters, unique customer count. The working set threshold is measured during implementation. This document contains no made-up MB limit.
 
-- 1 milyon geçerli kayıt, tek job. Bellek batch ile sınırlı kalmalıdır.
-- Dosya içi duplicate’lerin bir kısmı ilk 5.000’de, bir kısmı sonraki batch’lerde.
-- Veritabanında zaten duran anahtarlarla ikinci dosya. Kodlar `DUPLICATE_IN_DATABASE` olmalıdır.
-- Aynı satırda hem bu dosyadan hem eski müşteriden çakışma.
-- İki büyük dosyanın aynı anda işlenmesi ve kesişen kimlikler.
-- Batch ortasında sürecin öldürülmesi. Müşteri sayısı, commit edilmiş başarıyla aynı olmalıdır.
-- Lease dolmuş eski worker’ın, yeni worker devam ederken yazamaması.
-- Başlıksız dosya ve onarılamaz CSV. Süreç ayakta kalmalı, retry kapalı olmalıdır.
+- 1 million valid records, a single job. Memory must stay bounded by the batch.
+- Some in-file duplicates within the first 5,000, some in later batches.
+- A second file with keys that already exist in the database. The codes must be `DUPLICATE_IN_DATABASE`.
+- A conflict in the same row both from this file and from an old customer.
+- Two large files processed at the same time, with overlapping identities.
+- Killing the process in the middle of a batch. The customer count must equal the committed successes.
+- An old worker with an expired lease being unable to write while the new worker continues.
+- A file without a header and an unrepairable CSV. The process must stay up and retry must be off.
 
-Sentetik dosya da stream edilerek üretilir.
+The synthetic file is also generated by streaming.
 
-## 20. Güvenlik
+## 20. Security
 
-- Gövde üst sınırı varsayılan 256 MB. Aşan istek kuyruğa girmez.
-- Uzantı `.csv` olmalıdır. Başlık yine doğrulanır.
-- Saklanan ad sunucunun ürettiği GUID’dir. İstemci yolu kullanılmaz.
-- SQL parametrelidir. COPY sütun listesi sabittir.
-- Hata metni uzunluğu sınırlıdır.
-- Yanıt depo yolu, connection string ve `locked_by` içermez.
-- Beklenmeyen hata 500 ve `traceId` olur. Stack trace istemciye gitmez.
-- Job hatası süreci düşürmez. Worker döngüsü sürer.
+- The body upper limit is 256 MB by default. A request over the limit does not enter the queue.
+- The extension must be `.csv`. The header is still validated.
+- The stored name is a server-generated GUID. A client path is not used.
+- SQL is parameterized. The COPY column list is fixed.
+- Error text length is limited.
+- The response contains no store path, connection string, or `locked_by`.
+- An unexpected error is a 500 with a `traceId`. The stack trace does not go to the client.
+- A job error does not bring down the process. The worker loop continues.
 
-## 21. Bilinçli olarak olmayanlar
+## 21. Deliberately absent
 
-- MediatR, Hangfire, harici kuyruk, SignalR, Redis, kimlik sistemi, React arayüzü
-- Dosyanın tamamını belleğe almak
-- 1 milyon satırlık tek transaction
-- Tüm dosyanın kimlik kümesini bellekte tutmak
-- Kazananı hem C# hem SQL penceresiyle seçmek
-- Satır doğrulama hatalarını job retry’sine sokmak
-- E-posta veya telefon unique index’i
+- MediatR, Hangfire, an external queue, SignalR, Redis, an identity system, a React UI
+- Loading the whole file into memory
+- A single transaction of 1 million rows
+- Keeping the identity set of the whole file in memory
+- Selecting the winner with both C# and a SQL window
+- Putting row validation errors into job retry
+- A unique index on email or phone
 
-## 22. Gözden geçirmede düzeltilen kararlar
+## 22. Decisions corrected during review
 
-İncelenen ilk plandaki şu noktalar bu belgede değiştirildi.
+The following points of the first plan that was examined have been changed in this document.
 
-**Çift pencere fonksiyonu kaldırıldı.** `MIN(record_number)` ile “iki anahtarın da ilk satırı ol” kuralı, kaybeden satırın diğer anahtarını da kilitliyordu. Kazanan artık tek bir açgözlü fonksiyondur. Temp tablo yalnızca COPY birleştirme alanıdır.
+**The double window function was removed.** The `MIN(record_number)` rule "be the first row of both keys" also locked the other key of a losing row. The winner is now a single greedy function. The temp table is only the merge area for COPY.
 
-**Aynı dosyanın sonraki batch’i veritabanı duplicate’i sayılmıyordu.** İlk planda `ON CONFLICT` sonrası her düşen satır `DUPLICATE_IN_DATABASE` oluyordu. Köken artık `import_job_id` ile ayrılır. `source_record_number` eklendi.
+**The next batch of the same file was not counted as a database duplicate.** In the first plan, every row dropped after `ON CONFLICT` became `DUPLICATE_IN_DATABASE`. The origin is now separated by `import_job_id`. `source_record_number` was added.
 
-**`row_number` iki anlama geliyordu.** Yerine `record_number` ve `line_number` kondu. Resume mantıksal kaydı atlar.
+**`row_number` had two meanings.** It was replaced by `record_number` and `line_number`. Resume skips logical records.
 
-**Her Failed iş retry alabiliyordu.** Retry kapısı `retryable` bayrağı, hata sınıfı ve `attempt_count` oldu. Satır hataları bu kapının dışındadır.
+**Every Failed job could be retried.** The retry gate became the `retryable` flag, the error class, and `attempt_count`. Row errors are outside this gate.
 
-**Sahiplik `locked_by` ile zayıftı.** `fencing_token` eklendi. Yazma transaction’ı önce bu token ile satırı kilitler. Devralma `SKIP LOCKED` yüzünden açık transaction sırasında tamamlanamaz. Token şartı tutmazsa commit değil rollback olur.
+**Ownership was weak with `locked_by`.** `fencing_token` was added. The write transaction first locks the row with this token. Takeover cannot complete during an open transaction because of `SKIP LOCKED`. If the token condition does not hold, it is a rollback, not a commit.
 
-**Dosya ve job sırası belirsizdi.** Önce atomik adlandırma, sonra insert, 202 en sonda. Yetim dosya ve kayıp dosya tarayıcısı eklendi. İsteğe bağlı `Idempotency-Key` çift job’ı engeller.
+**The order of file and job was ambiguous.** First atomic naming, then insert, with 202 last. An orphan file and missing-file scanner was added. An optional `Idempotency-Key` prevents a double job.
 
-**Müşteri okuma, hata CSV’si ve dönem raporu yoktu.** Bölüm 15’e eklendi.
+**Customer reading, error CSV, and period report were missing.** They were added to section 15.
 
-**Dosya sonsuza kadar duruyordu.** Terminal ve yeniden denenemez işlerde varsayılan 7 gün sonra dosya silinir. Veritabanı satırları kalır.
+**The file stayed forever.** For terminal and non-retryable jobs, the file is deleted after 7 days by default. The database rows stay.
 
-## 23. Yapılandırma varsayılanları
+## 23. Configuration defaults
 
 - `Import:BatchSize` = 5000
 - `Import:MaxConcurrentJobs` = 2
@@ -620,50 +621,39 @@ Sentetik dosya da stream edilerek üretilir.
 - `Import:FileCleanupBatchSize` = 500
 - `Import:StoragePath` = `data/imports`
 
-## 24. Açık kalan kararlar
+## 24. Open decisions
 
-Uygulama bunları varsayılan kabul ederek ilerleyebilir. Ürün kararı olarak değişirse şema veya filtreler etkilenir.
+The implementation can proceed treating these as the defaults. If they change as a product decision, the schema or the filters are affected.
 
-1. Tekillik her iki kimlikte de duruyor. Yalnızca `NationalId` veya yalnızca `CustomerId` istenirse diğer unique index kalkar. Açgözlü fonksiyon tek kümeye iner.
-2. `NationalId` biçimi 11 rakam ve checksum kapalı. Gerçek TC checksum’u istenirse kural doğrulamaya eklenir. Saklama tipi string kalır.
-3. Hem dosya içi hem veritabanı çakışmasında birincil kod dosya içidir. Birincil kodun veritabanı olması istenirse yalnız kod seçim sırası değişir. `details` her iki kökeni taşımaya devam eder.
-4. Dosya saklama süresi 7 gündür.
-5. Müşteri listesi e-posta ve telefonla filtrelenmez. Bu filtreler istenirse ilgili indexler ayrıca eklenir. Bulk insert maliyeti o zaman yeniden ölçülür.
-6. Kimlik doğrulama yok. Değerlendirme bunu isterse endpoint’ler değişmeden bir katman eklenebilir.
+1. Uniqueness holds on both identities. If only `NationalId` or only `CustomerId` is wanted, the other unique index is dropped. The greedy function reduces to a single set.
+2. The `NationalId` format is 11 digits with the checksum off. If the real Turkish national ID checksum is wanted, the rule is added to validation. The storage type stays string.
+3. When there is both an in-file and a database conflict, the primary code is in-file. If the primary code is wanted to be the database one, only the code selection order changes. `details` continues to carry both origins.
+4. The file retention period is 7 days.
+5. The customer list is not filtered by email and phone. If these filters are wanted, the relevant indexes are added separately. The bulk insert cost is then re-measured.
+6. There is no authentication. If the assessment asks for it, a layer can be added without changing the endpoints.
 
-## 25. Kapanmayan teknik riskler
+## 25. Technical risks that remain open
 
-Aşağıdaki noktalar bu turda varsayımla kapatılmadı.
+The following points were not closed with an assumption in this round.
 
-1. Yeniden okuma, unique çakışmanın sahibi olan satırı göremezse kayıt `DUPLICATE_IN_DATABASE` yazılır ve `conflictingJobId` boş kalır. Bunun gerçek bir duplicate mı yoksa görünürlük boşluğu mu olduğu bu belgede ayırt edilmez.
-2. İki job aynı anda `B/X` yazarsa unique index birini düşürür. Düşen taraf veritabanı duplicate’idir. Bu doğrudur. Ancak hata satırı ile sayaç güncellemesi ileride ayrı transaction’lara bölünürse aynı batch ikinci kez çalışınca çift hata satırı oluşabilir. Şu anki kural ikisinin tek transaction olmasıdır.
-3. Batch müşteri insert’i, hata insert’i, sayaçlar ve `last_processed_record` aynı transaction’da ilerler. Bu sayede commit edilen batch yeniden oynatılmaz; commit edilmeyen batch resume sırasında tekrar işlenebilir.
-4. SHA-256 ham bayt özetidir. Satır sonu dönüşümü veya yeniden kaydetme özeti değiştirir. Aynı mantıksal CSV, farklı bayt dizisiyle aynı anahtara gelirse 409 olur.
-5. `FOR UPDATE SKIP LOCKED` ile alma SQL’i worker tarafından kullanılır. Lease yenileme ve eski fencing token ile yazma engeli PostgreSQL integration testleriyle doğrulanır.
-6. Binary COPY, worker’ın gerçek batch yazma yolunda geçici staging tablosuna uygulanır. Staging’den `INSERT ... ON CONFLICT DO NOTHING RETURNING` ile merge edilir. 1 milyon kayıtlık throughput ve bellek ölçümü henüz yapılmadı.
+1. If the re-read cannot see the row that owns the unique conflict, the record is written as `DUPLICATE_IN_DATABASE` and `conflictingJobId` stays empty. This document does not distinguish whether that is a real duplicate or a visibility gap.
+2. If two jobs write `B/X` at the same time, the unique index drops one. The dropped side is a database duplicate. This is correct. However, if the error row and the counter update are split into separate transactions in the future, running the same batch a second time can produce duplicate error rows. The current rule is that the two are a single transaction.
+3. The batch customer insert, the error insert, the counters, and `last_processed_record` advance in the same transaction. Because of this, a committed batch is not replayed; a batch that was not committed may be processed again during resume.
+4. SHA-256 is a digest of the raw bytes. Line-ending conversion or re-saving changes the digest. If the same logical CSV arrives at the same key with a different byte sequence, the result is 409.
+5. The `FOR UPDATE SKIP LOCKED` claim SQL is used by the worker. Lease renewal and the block on writes with an old fencing token are verified by PostgreSQL integration tests.
+6. Binary COPY is applied to a temporary staging table in the worker's real batch write path. It is merged from staging with `INSERT ... ON CONFLICT DO NOTHING RETURNING`. The throughput and memory measurement for 1 million records has not been done yet.
 
 
-## 26. Dosya saklama ve temizlik
+## 26. File retention and cleanup
 
-Dosyalar yerel `StoragePath` altında tutulur. Temizlik servisi `WorkerEnabled` açıkken
-ayrı bir hosted worker tarafından, varsayılan olarak saatte bir çalıştırılır. Veritabanı
-adayları ve orphan kontrolleri `FileCleanupBatchSize` büyüklüğünde gruplar halinde
-sorgulanır; dosya sistemi taraması tüm dosya listesini belleğe almaz.
+Files are kept under the local `StoragePath`. The cleanup service is run by a separate hosted worker, by default once an hour, when `WorkerEnabled` is on. Database candidates and orphan checks are queried in groups of `FileCleanupBatchSize`; the file system scan does not load the whole file list into memory.
 
-- `Completed`, `PartiallyCompleted` ve retry edilemeyen `Failed` job dosyaları,
-  `CompletedAt` değerleri `FileRetentionDays` eşiğinden eskiyse silinir.
-- Retry edilebilir `Failed` job dosyaları korunur; otomatik veya manuel retry için
-  kaynak CSV gereklidir.
-- `PartialFileMaxAgeHours` değerinden eski `.csv.partial` dosyaları silinir.
-- `OrphanFinalFileMaxAgeHours` değerinden eski `.csv` dosyaları yalnızca veritabanında
-  karşılık gelen job bulunmadığında silinir.
-- Retention sorgusu `FileCleanupBatchSize` kadar job işler; orphan dosyalar aynı boyutta
-  gruplarla veritabanına sorulur. Sonraki taramalar kalan retention adaylarını işlemeye devam eder.
-- Terminal job dosyası silindikten sonra `import_jobs.file_deleted_at` işaretlenir.
-  Silme işlemi idempotenttir: eksik dosyanın silinmesi başarılı no-op kabul edilir.
-- Dosya silme hataları loglanır; ilgili job işaretlenmez ve sonraki taramada yeniden denenir.
+- Files of `Completed`, `PartiallyCompleted`, and non-retryable `Failed` jobs are deleted when their `CompletedAt` is older than the `FileRetentionDays` threshold.
+- Files of retryable `Failed` jobs are kept; the source CSV is needed for automatic or manual retry.
+- `.csv.partial` files older than `PartialFileMaxAgeHours` are deleted.
+- `.csv` files older than `OrphanFinalFileMaxAgeHours` are deleted only when no matching job exists in the database.
+- The retention query processes `FileCleanupBatchSize` jobs; orphan files are asked about in the database in groups of the same size. Later scans continue processing the remaining retention candidates.
+- After a terminal job's file is deleted, `import_jobs.file_deleted_at` is marked. Deletion is idempotent: deleting a missing file is treated as a successful no-op.
+- File deletion errors are logged; the relevant job is not marked and is retried in the next scan.
 
-Bu yaklaşım, job kaydını dosya sistemindeki dosyadan daha uzun süre saklar. Böylece durum,
-hata raporları ve geçmiş import bilgileri dosya silindikten sonra da API üzerinden
-erişilebilir kalır. Yerel disk depolama çoklu API replikalarında paylaşılan bir volume
-gerektirir; farklı makinelerdeki yerel diskler ortak dosya deposu yerine geçmez.
+This approach keeps the job record longer than the file on the file system. As a result, status, error reports, and past import information remain accessible through the API after the file is deleted. Local disk storage requires a shared volume across multiple API replicas; local disks on different machines do not replace a common file store.

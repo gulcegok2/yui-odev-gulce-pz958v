@@ -3,6 +3,8 @@ using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using YuiImport.Application.DTOs;
 using YuiImport.Domain.Entities;
+using YuiImport.Domain.Enums;
+using YuiImport.Infrastructure.Repositories;
 using YuiImport.Infrastructure.Persistence;
 
 namespace YuiImport.IntegrationTests;
@@ -114,6 +116,65 @@ public sealed class CustomerAndReportEndpointTests
         Assert.Equal(1, report.Pending);
         Assert.Equal(0, report.SuccessCount);
         Assert.Equal(0, report.ErrorCount);
+        Assert.Equal(0, report.DuplicateCount);
+    }
+
+
+    [Fact]
+    public async Task ImportProgressTracksDuplicatesSeparatelyAndCompletesPartially()
+    {
+        var jobId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        await using (var db = new ImportDbContext(CreateDbOptions()))
+        {
+            db.ImportJobs.Add(CreateJob(jobId, now));
+            await db.SaveChangesAsync();
+
+            const string workerId = "duplicate-count-test-worker";
+            const long fencingToken = 1;
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE import_jobs
+                SET status = 'Processing', locked_by = {workerId}, fencing_token = {fencingToken},
+                    lease_until = {now.AddMinutes(2)}
+                WHERE id = {jobId}
+                """, CancellationToken.None);
+
+            var repository = new EfImportJobRepository(db);
+            var updated = await repository.UpdateProgressAsync(
+                jobId, workerId, fencingToken,
+                processed: 5, succeeded: 2, errors: 1, duplicates: 2, lastRecord: 5,
+                cancellationToken: CancellationToken.None);
+            Assert.True(updated);
+
+            var completed = await repository.CompleteAsync(
+                jobId, workerId, fencingToken,
+                DateTimeOffset.UtcNow, CancellationToken.None);
+            Assert.True(completed);
+
+            db.ChangeTracker.Clear();
+            var persisted = await db.ImportJobs.AsNoTracking().SingleAsync(job => job.Id == jobId);
+            Assert.Equal(5, persisted.ProcessedRecords);
+            Assert.Equal(5, persisted.TotalRecords);
+            Assert.Equal(2, persisted.SuccessCount);
+            Assert.Equal(1, persisted.ErrorCount);
+            Assert.Equal(2, persisted.DuplicateCount);
+            Assert.Equal(ImportJobStatus.PartiallyCompleted, persisted.Status);
+        }
+
+        using var factory = new ApiFactory(_postgres.ConnectionString);
+        using var client = factory.CreateClient();
+        var jobDto = await client.GetFromJsonAsync<ImportJobDto>($"/api/imports/{jobId}");
+        Assert.NotNull(jobDto);
+        Assert.Equal(2, jobDto.DuplicateCount);
+
+        var progress = await client.GetFromJsonAsync<ImportProgressDto>($"/api/imports/{jobId}/progress");
+        Assert.NotNull(progress);
+        Assert.Equal(2, progress.DuplicateCount);
+        Assert.Equal(5, progress.TotalRecords);
+
+        var report = await client.GetFromJsonAsync<ImportReportDto>("/api/reports/summary");
+        Assert.NotNull(report);
+        Assert.True(report.DuplicateCount >= 2);
     }
 
     [Fact]

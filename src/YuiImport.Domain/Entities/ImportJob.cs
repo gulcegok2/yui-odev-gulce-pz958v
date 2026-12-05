@@ -24,6 +24,7 @@ public sealed class ImportJob
     public long ProcessedRecords { get; private set; }
     public long SuccessCount { get; private set; }
     public long ErrorCount { get; private set; }
+    public long DuplicateCount { get; private set; }
     public long LastProcessedRecord { get; private set; }
     public long? TotalRecords { get; private set; }
     public int BatchSize { get; private set; }

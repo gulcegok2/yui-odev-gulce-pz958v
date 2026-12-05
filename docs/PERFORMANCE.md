@@ -1,25 +1,25 @@
-# Performans
+# Performance
 
-1 milyon satırlık ölçüm bu turda çalıştırılmadı. Bellek veya throughput için ölçülmemiş sayı verilmez.
+The 1-million-row measurement was not run in this round. No unmeasured numbers are given for memory or throughput.
 
-## Uygulanan sınırlar
+## Implemented limits
 
-- CSV parser kayıtları `IAsyncEnumerable` ile üretir; dosyanın tamamı belleğe alınmaz.
-- Varsayılan batch boyutu 5000 kayıttır (`Import:BatchSize`).
-- Varsayılan eşzamanlı job sayısı 2'dir (`Import:MaxConcurrentJobs`).
-- Upload diske akarken SHA-256 hesaplanır; gövdenin ikinci bir `byte[]` kopyası tutulmaz.
-- Worker, her batch için duplicate occupancy sorgusu ve açgözlü planlama yapar.
-- Kazanan kayıtlar Npgsql binary COPY ile geçici staging tablosuna aktarılır. `INSERT ... ON CONFLICT DO NOTHING RETURNING` unique yarışlarını güvenli biçimde yakalar.
-- Batch müşteri insert'i, hata satırları, sayaçlar ve resume kaydı tek transaction'da ilerler.
+- The CSV parser yields records through `IAsyncEnumerable`; the whole file is not loaded into memory.
+- The default batch size is 5000 records (`Import:BatchSize`).
+- The default number of concurrent jobs is 2 (`Import:MaxConcurrentJobs`).
+- SHA-256 is computed while the upload streams to disk; no second `byte[]` copy of the body is held.
+- For each batch, the worker runs a duplicate occupancy query and greedy planning.
+- Winning records are transferred into a temporary staging table with Npgsql binary COPY. `INSERT ... ON CONFLICT DO NOTHING RETURNING` safely catches unique races.
+- The batch customer insert, error rows, counters, and the resume record advance in a single transaction.
 
-## Ölçülmesi gereken senaryolar
+## Scenarios to measure
 
-- 1 milyon geçerli kayıt: throughput, working set ve GC basıncı
-- 1 milyon hatalı kayıt: hata tablosu ve CSV export maliyeti
-- Sonraki batch'te aynı dosyanın önceki kaydı
-- `A/X` yarışında `B/X` kaydının kaybolmaması
-- İki büyük dosyanın aynı anda işlenmesi
-- Süreç öldükten sonra lease devri, resume ve çift kayıt olmaması
-- Binary COPY ile geçici tablo yazımının array/unnest yaklaşımına göre farkı
+- 1 million valid records: throughput, working set, and GC pressure
+- 1 million invalid records: cost of the error table and the CSV export
+- A record of the same file from an earlier batch appearing in a later batch
+- The `B/X` record not being lost in the `A/X` race
+- Two large files processed at the same time
+- Lease takeover, resume, and no double records after a process dies
+- Difference between binary COPY into a temporary table and an array/unnest approach
 
-Gerçek benchmark sonuçları ölçülmeden performans hedefi karşılandı kabul edilmez.
+Without real benchmark results measured, the performance target is not considered met.
