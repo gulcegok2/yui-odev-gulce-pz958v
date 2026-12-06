@@ -12,3 +12,8 @@ TestResults/
 .tools/
 __pycache__/
 *.py[cod]
+node_modules/
+dist/
+frontend/.env
+frontend/.env.*
+*.tsbuildinfo
