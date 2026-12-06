@@ -24,19 +24,14 @@ tests/YuiImport.IntegrationTests
 
 ## Running
 
-Set the required environment variables:
+Prepare local secrets before starting the stack:
 
-```powershell
-$env:POSTGRES_PASSWORD = "<password>"
-```
+1. Copy `.env.example` to `.env` (do not overwrite an existing `.env`).
+2. Run `python scripts/generate_auth_secrets.py` and copy the generated signing key and three password hashes into `.env`.
+3. Set strong, unique usernames/passwords and a strong `POSTGRES_PASSWORD` in `.env`.
+4. Start with `docker compose up --build`.
 
-Then:
-
-```powershell
-docker compose up --build
-```
-
-Docker Compose starts PostgreSQL and the API; `Import__WorkerEnabled=true` enables the import and file cleanup workers. The API is available at `http://localhost:8080` and Swagger is served at the root path.
+Docker Compose starts PostgreSQL and the API; `Import__WorkerEnabled=true` enables the background workers. The API is available at `http://localhost:8080`; Swagger is available at `/swagger` in Development only. The Compose ports are bound to localhost.
 
 ### Database migrations
 
@@ -65,9 +60,23 @@ dotnet test tests/YuiImport.IntegrationTests
 
 The integration tests use Docker and the `postgres:17-alpine` image. Without Docker, the integration tests do not run.
 
-## Performance note
+## Performance observations
 
-CSV reading and batch writing are implemented as streaming. The 1-million-record benchmark has not been run yet; no unmeasured claims are made about memory or throughput.
+A local API run processed 1,000,000 unique records in approximately **12 minutes 7 seconds** (about **1,375 records/second**). Additional duplicate-heavy and resumed/retried runs are recorded in [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md). These are observed local results, not independently reproduced benchmark results. CPU, peak memory, PostgreSQL resource usage, and host specifications were not captured, so no resource-efficiency claim is made.
+
+## Verification status
+
+The following manual API checks were completed on **2026-12-06**:
+
+- Unauthenticated request to `GET /api/imports`: **401 Unauthorized**.
+- Reader request to `GET /api/imports`: **403 Forbidden**.
+- Admin request to `GET /api/imports`: **200 OK**.
+- Repeating an upload with the same `Idempotency-Key` and identical file content returned the same `jobId` with `existing: true`.
+- Reusing that key with different file content returned **409 Conflict**.
+- The 11th login request within the rate-limit window returned **429 Too Many Requests**.
+- The 6th upload request within the rate-limit window returned **429 Too Many Requests**.
+
+These are manual HTTP/API checks, not a statement that every automated test has passed. Cross-user ownership isolation between two distinct Importer accounts remains to be verified through the API.
 
 ## Sample CSV
 
@@ -76,3 +85,11 @@ The file `samples/customer-10000.csv` contains 10,000 synthetic records and conf
 ## Import counters
 
 The import job and progress responses report successful records (`successCount`), validation errors (`errorCount`), and duplicate records (`duplicateCount`) separately. Duplicate rows are also available in the detailed error list and in the CSV export.
+
+## API authentication
+
+All business endpoints require a JWT Bearer token. `POST /api/auth/token` accepts a configured username and password. Configure three accounts (Admin, Importer, Reader) using environment variables; generate a random JWT signing key and PBKDF2 password hashes with `python scripts/generate_auth_secrets.py`, then place the values in your local, untracked `.env` file. Never commit `.env`, signing keys, or passwords.
+
+Roles: Admin has full access; Importer can upload and manage only its own imports; Reader can read customers and reports. Swagger is available only in Development. The supplied Compose file is for local development and binds ports to `127.0.0.1`; do not expose it publicly. Production must set `ASPNETCORE_ENVIRONMENT=Production`, use HTTPS behind a trusted TLS-terminating proxy, and configure `ReverseProxy:KnownProxies` with the proxy IP. See `docs/architecture.md` for the access model.
+
+To generate the mixed 10,000-row validation/duplicate sample: `python scripts/generate_mixed_sample_csv.py`.

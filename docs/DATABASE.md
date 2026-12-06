@@ -39,3 +39,7 @@ Index: `(import_job_id, record_number)`.
 ## Batch writing
 
 The worker first transfers the valid batch records into a connection-specific temporary staging table using Npgsql binary COPY. It then writes the customers with `INSERT INTO customers ... ON CONFLICT DO NOTHING RETURNING source_record_number`.
+
+## Import ownership security migration
+
+`import_jobs.owner_id` stores the authenticated username that created a new job. It is nullable only for backward compatibility with historical jobs created before the ownership migration; those jobs are visible only to Admin. An index on `(owner_id, created_at)` supports owner-scoped import history.

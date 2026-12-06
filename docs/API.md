@@ -1,8 +1,10 @@
 # API
 
-Swagger is served at the application root. Failed requests return ProblemDetails.
+Swagger is available at `/swagger` in Development only. Failed requests return ProblemDetails. Business endpoints require JWT authentication; health checks and token issuance are anonymous.
 
 ## Working endpoints
+
+- `POST /api/auth/token` — Exchanges a configured username/password for a short-lived JWT.
 
 - `POST /api/imports` — Streams the CSV file to disk, computes its SHA-256, and writes a Pending job. An `Idempotency-Key` with the same hash returns the existing job with 202. Different content returns 409. The file is not processed in the request.
 - `GET /api/imports`
@@ -39,15 +41,58 @@ Examples:
 
 CSV export:
 - Produces output with a UTF-8 BOM.
-- Escapes CSV fields according to double-quote rules.
+- Escapes CSV fields according to double-quote rules and prefixes spreadsheet formula-leading cells with an apostrophe.
 - Streams error records in order instead of collecting them in memory.
 - The file name has the form `import-errors-{jobId}.csv`.
 - Returns 404 for an import job that does not exist.
 
 ## Connection
 
-The application does not start if `ConnectionStrings:Postgres` is empty. The password is not written to a file. Use the environment variable `ConnectionStrings__Postgres`.
+The application does not start if `ConnectionStrings:Postgres` is empty. The password is supplied through environment variables (`ConnectionStrings__Postgres` in direct API runs or `POSTGRES_PASSWORD` in Compose). Keep local values in the ignored `.env` file and never commit it.
 
 ## CSV file contract
 
 The CSV file must be UTF-8 (a BOM is allowed), comma-separated, and have a header row. The required headers are `Customer ID`, `First Name`, `Last Name`, `National ID`, `Email`, `Phone`, `Birth Date`, and `Created Date`. Headers are matched after normalizing case and whitespace/punctuation differences. `Birth Date` uses `yyyy-MM-dd`; `Created Date` uses an ISO-8601 timestamp that includes a time zone. The CSV reader yields records through `IAsyncEnumerable`; it does not load the whole file into memory.
+
+## Authentication and authorization
+
+Except for `/api/auth/token` and health checks, endpoints require `Authorization: Bearer <JWT>`. Tokens expire after 15 minutes. Obtain a token with:
+
+```http
+POST /api/auth/token
+Content-Type: application/json
+
+{"username":"admin","password":"<configured-password>"}
+```
+
+Roles:
+
+| Role | Access |
+|---|---|
+| Admin | All imports, customers, and reports |
+| Importer | Upload and manage only imports created by the same username |
+| Reader | Read customers and aggregate reports |
+
+An import owned by another Importer returns `404` to avoid disclosing whether that job exists. Historical jobs with no `owner_id` are accessible only to Admin. Swagger is enabled only in Development.
+
+### Rate limits
+
+- `POST /api/auth/token`: 10 requests per minute per client IP.
+- `POST /api/imports`: 5 requests per minute per authenticated username (or client IP when no username is available).
+- Requests rejected by the limiter return **429 Too Many Requests**.
+
+## Manual verification (2026-12-06)
+
+The following results were observed against the running local API:
+
+| Check | Observed result |
+|---|---|
+| `GET /api/imports` without a token | 401 Unauthorized |
+| `GET /api/imports` with a Reader token | 403 Forbidden |
+| `GET /api/imports` with an Admin token | 200 OK |
+| Same idempotency key and same file content, sent twice | Same `jobId`; second response had `existing: true` |
+| Same idempotency key with different file content | 409 Conflict with an idempotency conflict ProblemDetails response |
+| 11th login request in the rate-limit window | 429 Too Many Requests |
+| 6th upload request in the rate-limit window | 429 Too Many Requests |
+
+These are manual endpoint checks. They do not replace the automated unit and integration test suites. Cross-owner access between two separate Importer accounts has not yet been verified through the running API.

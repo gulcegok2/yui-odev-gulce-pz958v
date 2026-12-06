@@ -29,6 +29,7 @@ The detailed flow is in `docs/architecture.md`. This file summarizes the impleme
 - Winners are written into a temporary staging table with Npgsql binary COPY; `ON CONFLICT DO NOTHING RETURNING` is used during the merge.
 - Customer writes, duplicate/validation error records, and progress counters are kept in the batch transaction.
 - Error listing and filtered CSV export.
+- JWT authentication with Admin, Importer, and Reader roles; owner-scoped import access; PBKDF2-SHA256 password verification; login/upload rate limits; and CSV formula-injection protection for exported error reports.
 - Timed file retention, stale partial file cleanup, and orphan file cleanup.
 
 ## Runtime behavior
@@ -39,9 +40,9 @@ The detailed flow is in `docs/architecture.md`. This file summarizes the impleme
 
 ## Open risks
 
-1. The 1-million-record throughput, memory, and GC benchmark has not been run yet.
+1. Local 1-million-record API runs have been observed and are documented in `docs/PERFORMANCE.md`. A controlled benchmark with host, CPU, memory, GC, and PostgreSQL resource measurements remains outstanding.
 2. Files are kept under the local `StoragePath`. If multiple API replicas will access the same files, a shared volume or common object storage is required.
 3. SHA-256 is a digest of the raw bytes. Line-ending conversion or re-saving changes the idempotency hash.
-4. Authentication was not included in the scope of this application.
+4. JWT authentication, role-based authorization, import ownership, and login/upload rate limits are implemented. Manual API checks are recorded in `docs/API.md`; end-to-end cross-Importer ownership isolation remains to be verified.
 5. There is no unique rule for `Email` and `Phone`; if the business rule differs, it must be decided separately.
 6. .NET 8 support has ended. After SDK 10 and dependency compatibility are verified, `net10.0` should be targeted.

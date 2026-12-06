@@ -12,3 +12,5 @@ python scripts/generate_sample_csv.py --count 1000000 --output data/customers-10
 ```
 
 The generated files are synthetic and must not be used as real customer data.
+
+For a controlled mixed scenario (9,700 valid rows, 150 validation failures, 150 in-file duplicates), run `python scripts/generate_mixed_sample_csv.py`. The generated file is `samples/customer-10000-mixed.csv`.

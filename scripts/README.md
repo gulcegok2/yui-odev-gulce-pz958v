@@ -27,3 +27,22 @@ dotnet ef migrations add InitialCreate --project src/YuiImport.Infrastructure --
 ```
 
 The connection string is read from an environment variable. The password is not written into the script.
+## Security configuration
+
+Generate a random JWT signing key and PBKDF2-SHA256 hashes for Admin, Importer, and Reader passwords:
+
+```powershell
+python scripts/generate_auth_secrets.py
+```
+
+Copy the output into the local `.env` file. The script prompts for passwords without echoing them. Never commit `.env` or share its contents.
+
+## Mixed validation and duplicate fixture
+
+Generate the controlled 10,000-row file used to demonstrate all three result counters:
+
+```powershell
+python scripts/generate_mixed_sample_csv.py
+```
+
+It contains 9,700 valid rows, 150 in-file duplicate rows, and 150 invalid-email rows.
