@@ -45,6 +45,7 @@ src/YuiImport.Infrastructure
 src/YuiImport.Api
 tests/YuiImport.UnitTests
 tests/YuiImport.IntegrationTests
+frontend
 docs/architecture.md
 Dockerfile
 docker-compose.yml
@@ -61,9 +62,9 @@ Rules the brief does not state explicitly:
 - `NationalId` is a string of 11 digits and is stored as a string. Leading zeros are preserved. The Turkish national ID checksum is validated by `CustomerCsvRowValidator`.
 - `Phone` and `Email` are not uniqueness keys. `Phone` is stored as a string.
 - JWT Bearer authentication is enabled. API roles are `Admin`, `Importer`, and `Reader`; import jobs are scoped to the authenticated owner.
-- There is no UI at this stage.
+- An optional React + TypeScript operations dashboard is provided in `frontend/`; it consumes the existing REST API and does not change the backend architecture.
 
-The first two of these four items change the schema and the error codes. If they are narrowed during review, the outer shell of the algorithm stays the same, and only the unique indexes and the conflict fields shrink.
+The uniqueness assumptions above affect the schema and duplicate error codes. If the uniqueness rules are narrowed during review, only the corresponding unique indexes and conflict fields need to change.
 
 ## 4. Tables
 

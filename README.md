@@ -24,7 +24,25 @@ tests/YuiImport.IntegrationTests
 
 ## Running
 
-Prepare local secrets before starting the stack:
+### Quick start with demo accounts
+
+For a fresh local evaluation, run `python scripts/setup_demo.py` from the repository root. It creates `.env` with random PostgreSQL/JWT secrets and three demo accounts. It refuses to overwrite an existing `.env`.
+
+If you already have a working `.env` and PostgreSQL database, run `python scripts/setup_demo.py --update-existing` instead. This updates the JWT signing key and the three demo account settings while preserving your existing `POSTGRES_PASSWORD` and unrelated `.env` settings. Existing JWTs become invalid, so sign in again after restarting the stack.
+
+These credentials are intentionally public and are for local development/evaluation only. Never use them in production or expose this Compose setup to the internet.
+
+| Role | Username | Password |
+|---|---|---|
+| Admin | `demo-admin` | `YuiDemoAdmin-2026!` |
+| Importer | `demo-importer` | `YuiDemoImporter-2026!` |
+| Reader | `demo-reader` | `YuiDemoReader-2026!` |
+
+After generating/updating `.env`, run `docker compose up --build`. Start the frontend in another terminal with `cd frontend`, `npm install`, and `npm run dev`; open `http://localhost:5173`.
+
+### Custom credentials
+
+For non-demo/custom credentials, prepare local secrets before starting the stack:
 
 1. Copy `.env.example` to `.env` (do not overwrite an existing `.env`).
 2. Run `python scripts/generate_auth_secrets.py` and copy the generated signing key and three password hashes into `.env`.
