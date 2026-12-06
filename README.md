@@ -66,7 +66,7 @@ A local API run processed 1,000,000 unique records in approximately **12 minutes
 
 ## Verification status
 
-The following manual API checks were completed on **2026-12-06**:
+Manual HTTP/API verification was performed on **2026-12-06**. The recorded checks include:
 
 - Unauthenticated request to `GET /api/imports`: **401 Unauthorized**.
 - Reader request to `GET /api/imports`: **403 Forbidden**.
@@ -75,8 +75,10 @@ The following manual API checks were completed on **2026-12-06**:
 - Reusing that key with different file content returned **409 Conflict**.
 - The 11th login request within the rate-limit window returned **429 Too Many Requests**.
 - The 6th upload request within the rate-limit window returned **429 Too Many Requests**.
+- Two distinct Importer accounts were tested against the same import job: the owner received **200 OK**, while the other Importer received **404 Not Found** for the job detail, progress, errors, error export, retry, and cancel endpoints.
+- Import listing was isolated by owner: Importer A received **200 OK** and saw its seven jobs, including the test job; Importer B received **200 OK** with `items: []` and `total: 0`.
 
-These are manual HTTP/API checks, not a statement that every automated test has passed. Cross-user ownership isolation between two distinct Importer accounts remains to be verified through the API.
+See [`docs/VERIFICATION.md`](docs/VERIFICATION.md) for the ownership test details and observed responses. These are manual HTTP/API checks, not a statement that every automated test has passed.
 
 ## Sample CSV
 
