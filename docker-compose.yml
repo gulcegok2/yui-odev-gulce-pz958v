@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: yui_import
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -22,12 +22,25 @@ services:
         condition: service_healthy
     environment:
       ASPNETCORE_URLS: http://+:8080
+      ASPNETCORE_ENVIRONMENT: Development
+      Authentication__SigningKey: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY}
+      Authentication__Issuer: YuiImport
+      Authentication__Audience: YuiImportClients
+      Authentication__Users__0__Username: ${AUTH_ADMIN_USERNAME:?Set AUTH_ADMIN_USERNAME}
+      Authentication__Users__0__PasswordHash: ${AUTH_ADMIN_PASSWORD_HASH:?Set AUTH_ADMIN_PASSWORD_HASH}
+      Authentication__Users__0__Role: Admin
+      Authentication__Users__1__Username: ${AUTH_IMPORTER_USERNAME:-importer}
+      Authentication__Users__1__PasswordHash: ${AUTH_IMPORTER_PASSWORD_HASH:?Set AUTH_IMPORTER_PASSWORD_HASH}
+      Authentication__Users__1__Role: Importer
+      Authentication__Users__2__Username: ${AUTH_READER_USERNAME:-reader}
+      Authentication__Users__2__PasswordHash: ${AUTH_READER_PASSWORD_HASH:?Set AUTH_READER_PASSWORD_HASH}
+      Authentication__Users__2__Role: Reader
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=yui_import;Username=yui;Password=${POSTGRES_PASSWORD}
       Import__StoragePath: /app/data/imports
       Import__WorkerEnabled: "true"
       Database__ApplyMigrationsOnStartup: "true"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - import-data:/app/data
     healthcheck:

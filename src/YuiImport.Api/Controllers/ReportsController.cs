@@ -1,10 +1,12 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using YuiImport.Application.DTOs;
 using YuiImport.Application.Reports;
 
 namespace YuiImport.Api.Controllers;
 
 [ApiController]
+[Authorize(Roles = "Admin,Reader")]
 [Route("api/reports")]
 public sealed class ReportsController : ControllerBase
 {

@@ -20,6 +20,7 @@ public sealed class ImportJob
     public string StoredFileName { get; private set; }
     public string? IdempotencyKey { get; private set; }
     public string ContentSha256 { get; private set; }
+    public string? OwnerId { get; private set; }
     public ImportJobStatus Status { get; private set; }
     public long ProcessedRecords { get; private set; }
     public long SuccessCount { get; private set; }
@@ -48,7 +49,8 @@ public sealed class ImportJob
         string contentSha256,
         string? idempotencyKey,
         int batchSize,
-        DateTimeOffset createdAt)
+        DateTimeOffset createdAt,
+        string? ownerId = null)
     {
         if (id == Guid.Empty)
             throw new ArgumentException("Job id is required.", nameof(id));
@@ -63,6 +65,7 @@ public sealed class ImportJob
             OriginalFileName = string.IsNullOrWhiteSpace(originalFileName) ? "upload.csv" : originalFileName,
             StoredFileName = $"{id:N}.csv",
             ContentSha256 = contentSha256.ToLowerInvariant(),
+            OwnerId = string.IsNullOrWhiteSpace(ownerId) ? null : ownerId.Trim(),
             IdempotencyKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim(),
             Status = ImportJobStatus.Pending,
             BatchSize = batchSize,

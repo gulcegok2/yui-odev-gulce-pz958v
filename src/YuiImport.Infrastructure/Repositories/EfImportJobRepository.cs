@@ -34,6 +34,9 @@ public sealed class EfImportJobRepository : IImportJobRepository
     public Task<ImportJob?> FindAsync(Guid id, CancellationToken cancellationToken) =>
         _db.ImportJobs.FirstOrDefaultAsync(job => job.Id == id, cancellationToken);
 
+    public Task<ImportJob?> FindOwnedAsync(Guid id, string ownerId, CancellationToken cancellationToken) =>
+        _db.ImportJobs.FirstOrDefaultAsync(job => job.Id == id && job.OwnerId == ownerId, cancellationToken);
+
     public Task<ImportJob?> FindByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken) =>
         _db.ImportJobs.AsNoTracking().FirstOrDefaultAsync(job => job.IdempotencyKey == idempotencyKey, cancellationToken);
 
@@ -41,9 +44,12 @@ public sealed class EfImportJobRepository : IImportJobRepository
         ImportJobStatus? status,
         int skip,
         int take,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? ownerId = null)
     {
         var query = _db.ImportJobs.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(ownerId))
+            query = query.Where(job => job.OwnerId == ownerId);
         if (status is not null)
             query = query.Where(job => job.Status == status);
         var total = await query.CountAsync(cancellationToken);

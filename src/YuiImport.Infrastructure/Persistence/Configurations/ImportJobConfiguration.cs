@@ -15,6 +15,7 @@ public sealed class ImportJobConfiguration : IEntityTypeConfiguration<ImportJob>
         builder.Property(job => job.StoredFileName).HasColumnName("stored_file_name").IsRequired();
         builder.Property(job => job.IdempotencyKey).HasColumnName("idempotency_key").HasMaxLength(128);
         builder.Property(job => job.ContentSha256).HasColumnName("content_sha256").HasMaxLength(64).IsRequired();
+        builder.Property(job => job.OwnerId).HasColumnName("owner_id").HasMaxLength(128);
         builder.Property(job => job.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(32).IsRequired();
         builder.Property(job => job.ProcessedRecords).HasColumnName("processed_records");
         builder.Property(job => job.SuccessCount).HasColumnName("success_count");
@@ -44,6 +45,7 @@ public sealed class ImportJobConfiguration : IEntityTypeConfiguration<ImportJob>
             .HasFilter("status IN ('Pending', 'Processing')")
             .HasDatabaseName("ix_import_jobs_claim");
         builder.HasIndex(job => job.CreatedAt).HasDatabaseName("ix_import_jobs_created_at");
+        builder.HasIndex(job => new { job.OwnerId, job.CreatedAt }).HasDatabaseName("ix_import_jobs_owner_created_at");
         builder.HasIndex(job => job.NextRetryAt)
             .HasFilter("status = 'Failed' AND retryable = true")
             .HasDatabaseName("ix_import_jobs_retry");

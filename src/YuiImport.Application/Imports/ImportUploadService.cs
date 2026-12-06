@@ -25,7 +25,8 @@ public sealed class ImportUploadService
         string? originalFileName,
         string? idempotencyKey,
         Stream content,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? ownerId = null)
     {
         var safeName = SanitizeFileName(originalFileName);
         if (!safeName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
@@ -52,7 +53,7 @@ public sealed class ImportUploadService
             }
         }
 
-        var job = ImportJob.CreatePending(jobId, safeName, hash, key, _options.BatchSize, DateTimeOffset.UtcNow);
+        var job = ImportJob.CreatePending(jobId, safeName, hash, key, _options.BatchSize, DateTimeOffset.UtcNow, ownerId);
         try
         {
             await _jobs.AddAsync(job, cancellationToken);

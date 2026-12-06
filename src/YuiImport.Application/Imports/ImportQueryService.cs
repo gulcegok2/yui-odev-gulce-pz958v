@@ -19,9 +19,10 @@ public sealed class ImportQueryService
     public async Task<(IReadOnlyList<ImportJobDto> Items, int Total)> ListAsync(
         ImportJobStatus? status,
         PageRequest page,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? ownerId = null)
     {
-        var result = await _jobs.ListAsync(status, page.Skip, page.NormalizedPageSize, cancellationToken);
+        var result = await _jobs.ListAsync(status, page.Skip, page.NormalizedPageSize, cancellationToken, ownerId);
         return (result.Items.Select(ImportJobMapper.ToDto).ToArray(), result.Total);
     }
 
@@ -30,6 +31,9 @@ public sealed class ImportQueryService
         var job = await _jobs.FindAsync(id, cancellationToken);
         return job is null ? null : ImportJobMapper.ToDto(job);
     }
+
+    public async Task<bool> IsOwnedByAsync(Guid id, string ownerId, CancellationToken cancellationToken) =>
+        await _jobs.FindOwnedAsync(id, ownerId, cancellationToken) is not null;
 
     public async Task<ImportProgressDto?> ProgressAsync(Guid id, CancellationToken cancellationToken)
     {

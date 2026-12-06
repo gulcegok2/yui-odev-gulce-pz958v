@@ -237,6 +237,11 @@ namespace YuiImport.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("next_retry_at");
 
+                    b.Property<string>("OwnerId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("owner_id");
+
                     b.Property<string>("OriginalFileName")
                         .IsRequired()
                         .HasColumnType("text")
@@ -278,6 +283,9 @@ namespace YuiImport.Infrastructure.Persistence.Migrations
                     b.HasIndex("CreatedAt")
                         .HasDatabaseName("ix_import_jobs_created_at")
                         .HasFilter("status IN ('Pending', 'Processing')");
+
+                    b.HasIndex("OwnerId", "CreatedAt")
+                        .HasDatabaseName("ix_import_jobs_owner_created_at");
 
                     b.HasIndex("IdempotencyKey")
                         .IsUnique()

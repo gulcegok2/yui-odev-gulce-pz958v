@@ -34,7 +34,8 @@ public sealed class ExceptionHandlingMiddleware
         }
         catch (NotImplementedException exception)
         {
-            await WriteAsync(context, StatusCodes.Status501NotImplemented, exception.Message, context.TraceIdentifier);
+            _logger.LogWarning(exception, "A requested operation is not implemented. TraceId {TraceId}", context.TraceIdentifier);
+            await WriteAsync(context, StatusCodes.Status501NotImplemented, "The requested operation is not available.", context.TraceIdentifier);
         }
         catch (Exception exception)
         {
