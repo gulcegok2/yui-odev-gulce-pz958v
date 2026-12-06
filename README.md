@@ -51,6 +51,12 @@ dotnet run --project src/YuiImport.Api
 
 `appsettings.json` contains no password. Because `Import:WorkerEnabled` defaults to `false`, the worker must be enabled separately for local runs.
 
+## Web dashboard
+
+A React + TypeScript dashboard is available in [`frontend/`](frontend/README.md). Start the API stack with `docker compose up --build`, then run `cd frontend`, `npm install`, and `npm run dev`. Open `http://localhost:5173`. The development server proxies API requests to `http://localhost:8080`. The dashboard supports role-aware sign-in, CSV uploads, import monitoring, error inspection/export, retry/cancel actions, and customer search for permitted roles.
+
+For production, build with `npm run build` inside `frontend/` and serve `frontend/dist` behind a reverse proxy that forwards `/api` to the ASP.NET Core API. The Vite proxy is for local development only.
+
 ## Tests
 
 ```powershell
@@ -78,7 +84,7 @@ Manual HTTP/API verification was performed on **2026-12-06**. The recorded check
 - Two distinct Importer accounts were tested against the same import job: the owner received **200 OK**, while the other Importer received **404 Not Found** for the job detail, progress, errors, error export, retry, and cancel endpoints.
 - Import listing was isolated by owner: Importer A received **200 OK** and saw its seven jobs, including the test job; Importer B received **200 OK** with `items: []` and `total: 0`.
 
-See [`docs/VERIFICATION.md`](docs/VERIFICATION.md) for the ownership test details and observed responses. These are manual HTTP/API checks, not a statement that every automated test has passed.
+See [`docs/VERIFICATION.md`](docs/VERIFICATION.md) for the ownership test details and observed responses. These manual HTTP/API checks are separate from the automated test suites. The latest Release test run completed with **45/45 tests passing** (16 unit tests and 29 integration tests; 0 failed, 0 skipped).
 
 ## Sample CSV
 

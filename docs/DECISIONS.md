@@ -43,6 +43,6 @@ The detailed flow is in `docs/architecture.md`. This file summarizes the impleme
 1. Local 1-million-record API runs have been observed and are documented in `docs/PERFORMANCE.md`. A controlled benchmark with host, CPU, memory, GC, and PostgreSQL resource measurements remains outstanding.
 2. Files are kept under the local `StoragePath`. If multiple API replicas will access the same files, a shared volume or common object storage is required.
 3. SHA-256 is a digest of the raw bytes. Line-ending conversion or re-saving changes the idempotency hash.
-4. JWT authentication, role-based authorization, import ownership, and login/upload rate limits are implemented. Manual API checks are recorded in `docs/API.md`; end-to-end cross-Importer ownership isolation remains to be verified.
+4. JWT authentication, role-based authorization, import ownership, and login/upload rate limits are implemented. Manual API checks, including cross-Importer ownership isolation through the running API, are recorded in `docs/API.md` and `docs/VERIFICATION.md`. The verification covers the listed endpoints and does not claim exhaustive production or deployment testing.
 5. There is no unique rule for `Email` and `Phone`; if the business rule differs, it must be decided separately.
 6. .NET 8 support has ended. After SDK 10 and dependency compatibility are verified, `net10.0` should be targeted.

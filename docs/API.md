@@ -95,4 +95,20 @@ The following results were observed against the running local API:
 | 11th login request in the rate-limit window | 429 Too Many Requests |
 | 6th upload request in the rate-limit window | 429 Too Many Requests |
 
-These are manual endpoint checks. They do not replace the automated unit and integration test suites. Cross-owner access between two separate Importer accounts has not yet been verified through the running API.
+These are manual endpoint checks. They do not replace the automated unit and integration test suites.
+
+### Cross-Importer ownership verification
+
+On 2026-12-06, two distinct Importer accounts were tested against the same import job through the running API. The owner received `200 OK`; the other Importer received `404 Not Found` for job detail, progress, errors, error export, retry, and cancel. The list endpoint returned `200 OK` for both accounts while showing the owner's seven jobs to Importer A and an empty list (`items: []`, `total: 0`) to Importer B. This confirms owner-scoped access for the tested endpoints. See [`VERIFICATION.md`](VERIFICATION.md) for the observed results and scope.
+
+### Automated test run
+
+The latest Release test run completed successfully:
+
+| Suite | Passed | Failed | Skipped |
+|---|---:|---:|---:|
+| Unit tests | 16 | 0 | 0 |
+| Integration tests | 29 | 0 | 0 |
+| **Total** | **45** | **0** | **0** |
+
+The run used `dotnet test YuiImport.sln --configuration Release --logger "trx;LogFileName=final-tests.trx"`. TRX result files were generated under each test project's `TestResults` directory. These results describe this run and do not imply production-environment verification.
