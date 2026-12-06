@@ -10,3 +10,5 @@ data/
 *.partial
 TestResults/
 .tools/
+__pycache__/
+*.py[cod]
